@@ -58,9 +58,11 @@ export async function speakNarration(
       };
       await audio.play();
       return;
-    } catch {
-      // Gracefully fall back to Web Speech API if offline before first model cache
-      if (myToken !== playbackToken) return;
+    } catch (err) {
+      // Do NOT silently masquerade as Kokoro using the robotic OS voice; surface the error via Kokoro status
+      console.error('Kokoro-82M playback failed:', err);
+      onEnd?.();
+      return;
     }
   }
 

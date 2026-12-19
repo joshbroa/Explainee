@@ -266,7 +266,7 @@ pub fn compute_chess_rating(
     if misconception_detected {
         return "blunder";
     }
-    if word_count <= 2 {
+    if word_count <= 2 && newly_cleared_count == 0 {
         return "miss";
     }
 
@@ -664,14 +664,43 @@ pub async fn submit_teaching_reply(
         }
     }
 
-    // Evaluate with configured active LLM provider (fallback cleanly to heuristic in mock_demo or malformed JSON)
+    // Evaluate with configured active LLM provider (never silently hide real provider failures!)
     let bootstrap = db.get_bootstrap_state()?;
     let cfg = AiProviderConfig::from_json_str(&bootstrap.settings.ai_config_json);
     let provider_id = bootstrap.settings.ai_provider_id.clone();
 
+    let prior_student_msgs = db.list_session_messages(&input.session_id, Some(&concept.id))?;
+    let recent_history: String = prior_student_msgs
+        .iter()
+        .filter(|m| m.channel == "student")
+        .rev()
+        .take(8)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .map(|m| {
+            format!(
+                "{}: {}{}",
+                if m.sender_role == "user" { "LEARNER" } else { "STUDENT" },
+                m.content,
+                if m.has_whiteboard { " [with whiteboard drawing]" } else { "" }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
     let (newly_cleared, concise, misconception, rationale, student_reply) =
         if provider_id == "mock_demo" {
-            heuristic_evaluate(trimmed, &q.criteria, &already_cleared, whiteboard_rel.is_some())
+            let (idxs, concise_val, misc, rat, mut reply) =
+                heuristic_evaluate(trimmed, &q.criteria, &already_cleared, whiteboard_rel.is_some());
+            if whiteboard_rel.is_some()
+                && (trimmed.to_ascii_lowercase().contains("whiteboard")
+                    || trimmed.to_ascii_lowercase().contains("board")
+                    || trimmed.to_ascii_lowercase().contains("draw"))
+            {
+                reply = "I can see you attached a whiteboard sketch! In Offline Demo mode I can't run multimodal vision on drawings — switch to Claude Code CLI, Codex, or a vision-enabled BYOK/Local provider in Settings so I can read your diagram directly, or describe what you drew here.".into();
+            }
+            (idxs, concise_val, misc, rat, reply)
         } else {
             let provider = resolve_provider(&provider_id, &cfg);
             let eval_schema = json!({
@@ -703,23 +732,26 @@ pub async fn submit_teaching_reply(
 
             let sys = format!(
                 "You are Explainee's dual-agent evaluator (Teaching Mentor grader + curious Student responder). \
-Grade the learner's explanation strictly against the mark-scheme criteria below. \
+Engage directly, naturally, and conversationally with what the learner actually wrote AND drew on the whiteboard! \
+If a whiteboard image file is attached, ALWAYS inspect it first and directly describe or respond to what the learner drew. \
+Grade the learner's explanation (including any whiteboard content) strictly against the mark-scheme criteria below. \
 CRITICAL SPOILER RULE: In BOTH `rationale` and `studentFollowUp`, NEVER reveal or quote ANY uncleared mark-scheme criterion or exact answer formula! \
 Student persona context: {}\nMentor context: {}",
                 concept.student_prompt_context, concept.mentor_prompt_context
             );
 
             let prompt = format!(
-                "CONCEPT: {}\nQUESTION ({} marks): {}\nMARK SCHEME:\n{}\n\nLEARNER REPLY:\n{}\nWHITEBOARD_ATTACHED: {}",
+                "CONCEPT: {}\nQUESTION ({} marks): {}\nMARK SCHEME:\n{}\n\nRECENT CONVERSATION:\n{}\n\nLATEST LEARNER REPLY:\n{}\nWHITEBOARD_ATTACHED: {}",
                 concept.title,
                 total_marks,
                 q.prompt,
                 criteria_list,
+                recent_history,
                 trimmed,
                 whiteboard_rel.is_some()
             );
 
-            match provider
+            let resp = provider
                 .complete(LlmRequest {
                     system_prompt: sys,
                     messages: vec![LlmMessage {
@@ -732,45 +764,44 @@ Student persona context: {}\nMentor context: {}",
                     mcp_config_json: None,
                     max_tokens: Some(1024),
                 })
-                .await
-            {
-                Ok(resp) => {
-                    if let Some(parsed) = resp.parsed_json {
-                        let idxs: Vec<usize> = parsed["newlyClearedIndices"]
-                            .as_array()
-                            .map(|arr| {
-                                arr.iter()
-                                    .filter_map(|v| v.as_u64().map(|n| n as usize))
-                                    .filter(|i| *i < q.criteria.len() && !already_cleared.contains(i))
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        let concise = parsed["concise"].as_bool().unwrap_or(false);
-                        let misconception = parsed["misconception"].as_bool().unwrap_or(false);
-                        let rationale = parsed["rationale"]
-                            .as_str()
-                            .unwrap_or("Evaluated against mark scheme.")
-                            .to_string();
-                        let follow_up = parsed["studentFollowUp"]
-                            .as_str()
-                            .unwrap_or("Can you clarify the next step of your explanation?")
-                            .to_string();
-                        (idxs, concise, misconception, rationale, follow_up)
-                    } else {
-                        heuristic_evaluate(
-                            trimmed,
-                            &q.criteria,
-                            &already_cleared,
-                            whiteboard_rel.is_some(),
-                        )
-                    }
-                }
-                Err(_) => heuristic_evaluate(
+                .await?;
+
+            if let Some(parsed) = resp.parsed_json {
+                let idxs: Vec<usize> = parsed["newlyClearedIndices"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_u64().map(|n| n as usize))
+                            .filter(|i| *i < q.criteria.len() && !already_cleared.contains(i))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let concise = parsed["concise"].as_bool().unwrap_or(false);
+                let misconception = parsed["misconception"].as_bool().unwrap_or(false);
+                let rationale = parsed["rationale"]
+                    .as_str()
+                    .unwrap_or("Evaluated against mark scheme.")
+                    .to_string();
+                let follow_up = parsed["studentFollowUp"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("Can you walk me through the next link in your reasoning?")
+                    .to_string();
+                (idxs, concise, misconception, rationale, follow_up)
+            } else {
+                // Provider returned plain conversational text instead of strict JSON — preserve its real reply!
+                let (idxs, concise_val, misc, rat, _) = heuristic_evaluate(
                     trimmed,
                     &q.criteria,
                     &already_cleared,
                     whiteboard_rel.is_some(),
-                ),
+                );
+                let real_reply = if resp.text.trim().is_empty() {
+                    "Could you clarify how that connects to the physical condition?".into()
+                } else {
+                    resp.text.trim().to_string()
+                };
+                (idxs, concise_val, misc, rat, real_reply)
             }
         };
 
@@ -947,32 +978,84 @@ pub async fn send_mentor_message(
     let cfg = AiProviderConfig::from_json_str(&bootstrap.settings.ai_config_json);
     let provider_id = bootstrap.settings.ai_provider_id.clone();
 
+    let all_concept_msgs = db.list_session_messages(&input.session_id, Some(&concept.id))?;
+    let mentor_history: String = all_concept_msgs
+        .iter()
+        .filter(|m| m.channel == "mentor")
+        .rev()
+        .take(8)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .map(|m| {
+            format!(
+                "{}: {}",
+                if m.sender_role == "user" { "LEARNER" } else { "COACH VERA" },
+                m.content
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let cleared_set: HashSet<usize> = state
+        .concepts
+        .get(&concept.id)
+        .map(|p| p.cleared_criteria_indices.iter().copied().collect())
+        .unwrap_or_default();
+
+    let hidden_criteria_for_mentor: String = q
+        .criteria
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !cleared_set.contains(i))
+        .map(|(i, c)| format!("- Point {} (HIDDEN — DO NOT REVEAL OR QUOTE): {}", i + 1, c))
+        .collect::<Vec<_>>()
+        .join("\n");
+
     let mentor_reply = if provider_id == "mock_demo" {
         if remaining == 0 {
             "You've already covered every core point for this concept! Feel free to advance to the next step whenever you're ready.".into()
         } else {
-            format!(
-                "Good question. Try sketching the setup for '{}' on the whiteboard and trace step by step what changes when the input varies — keep your answer concise without skipping the causal link. ({} point{} still to uncover.)",
-                concept.title,
-                remaining,
-                if remaining == 1 { "" } else { "s" }
-            )
+            let turn_count = all_concept_msgs
+                .iter()
+                .filter(|m| m.channel == "mentor" && m.sender_role == "user")
+                .count();
+            let hints = [
+                format!(
+                    "Start by naming the exact physical quantities interacting in '{}' and what changes first when the setup shifts. ({} point{} left to uncover.)",
+                    concept.title, remaining, if remaining == 1 { "" } else { "s" }
+                ),
+                format!(
+                    "Think about the exact condition needed — what relationship between the quantities separates the strongest outcome from cancellation or no effect? Try phrasing that link concisely."
+                ),
+                format!(
+                    "Compare a limiting case: if you adjust one key parameter in '{}', what measurable outcome changes and why? Answering that directly to the student should unlock the remaining checkpoint.",
+                    concept.title
+                ),
+            ];
+            hints[turn_count % hints.len()].clone()
         }
     } else {
         let provider = resolve_provider(&provider_id, &cfg);
         let sys = format!(
-            "You are Coach Vera, a warm Socratic Teaching Mentor. \
-STRICT ANTI-SPOILER GUARDRAIL: NEVER reveal exact answers, formulas, or mark-scheme wording for unexplained criteria. \
-Ask guiding questions and suggest whiteboard sketches instead. Keep replies concise (2-3 sentences). \
+            "You are Coach Vera, a warm, sharp Socratic Teaching Mentor having a real dialogue with the learner. \
+Respond directly to what the learner just asked — NEVER repeat yourself. \
+STRICT ANTI-SPOILER GUARDRAIL: You are given the hidden remaining mark-scheme points below strictly so you know what direction to nudge the learner toward. NEVER reveal, paraphrase directly, or quote exact answers/formulas from them. Ask a targeted Socratic nudge instead (2–3 sentences). \
+If a whiteboard image is attached, inspect it via Read and comment on their sketch. \
 Mentor context: {}",
             concept.mentor_prompt_context
         );
         let prompt = format!(
-            "CONCEPT: {}\nSPOILER-FREE GOAL: {}\nREMAINING UNEXPLAINED POINTS: {}\nLEARNER MESSAGE: {}",
-            concept.title, concept.teaching_goal, remaining, trimmed
+            "CONCEPT: {}\nSPOILER-FREE GOAL: {}\nREMAINING UNEXPLAINED POINTS ({}):\n{}\n\nRECENT MENTOR CHAT:\n{}\n\nLATEST LEARNER MESSAGE: {}",
+            concept.title,
+            concept.teaching_goal,
+            remaining,
+            hidden_criteria_for_mentor,
+            mentor_history,
+            trimmed
         );
 
-        match provider
+        let resp = provider
             .complete(LlmRequest {
                 system_prompt: sys,
                 messages: vec![LlmMessage {
@@ -983,13 +1066,16 @@ Mentor context: {}",
                 json_schema: None,
                 session_id: None,
                 mcp_config_json: None,
-                max_tokens: Some(320),
+                max_tokens: Some(360),
             })
-            .await
-        {
-            Ok(resp) if !resp.text.trim().is_empty() => resp.text.trim().to_string(),
-            _ => "Try breaking down what physically causes the change step by step on the whiteboard, then describe that exact link in one clear sentence.".into(),
+            .await?;
+
+        if resp.text.trim().is_empty() {
+            return Err(AppError::State(format!(
+                "{provider_id} returned an empty response for Coach Vera."
+            )));
         }
+        resp.text.trim().to_string()
     };
 
     db.insert_session_message(

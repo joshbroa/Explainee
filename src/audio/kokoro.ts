@@ -1,7 +1,8 @@
 /**
  * Built-In Zero-Setup Kokoro-82M Neural TTS Engine (via kokoro-js / ONNX Runtime Web).
- * Runs natively inside Explainee (WebGPU when available, WASM fallback) with zero external servers.
- * Quantized q8 ONNX weights (~86 MB) are downloaded and cached persistently in browser/webview CacheStorage on first use.
+ * Uses universal WASM q8 quantized weights (~86 MB downloaded once & cached in CacheStorage).
+ * Note: WebGPU is intentionally avoided for q8 because onnx-community/Kokoro-82M-v1.0-ONNX q8
+ * only executes reliably on WASM; using WebGPU with q8 throws on NVIDIA/desktop GPUs.
  */
 
 export interface KokoroVoiceOption {
@@ -23,7 +24,7 @@ export const KOKORO_VOICES: KokoroVoiceOption[] = [
 ];
 
 export interface KokoroLoadProgress {
-  status: 'idle' | 'loading' | 'ready' | 'error';
+  status: 'idle' | 'loading' | 'synthesizing' | 'ready' | 'error';
   percent: number;
   message: string;
 }
@@ -40,7 +41,7 @@ let loadingPromise: Promise<KokoroInstance> | null = null;
 let currentProgress: KokoroLoadProgress = {
   status: 'idle',
   percent: 0,
-  message: 'Built-in Kokoro-82M ready to initialize on first playback (~86 MB cached locally)',
+  message: 'Built-in Kokoro-82M ready (~86 MB downloaded once & cached locally on first playback)',
 };
 
 const listeners = new Set<(p: KokoroLoadProgress) => void>();
@@ -65,21 +66,6 @@ export function subscribeKokoroProgress(
   };
 }
 
-async function detectDevice(): Promise<'webgpu' | 'wasm'> {
-  try {
-    const nav = navigator as Navigator & {
-      gpu?: { requestAdapter: () => Promise<unknown | null> };
-    };
-    if (nav.gpu) {
-      const adapter = await nav.gpu.requestAdapter();
-      if (adapter) return 'webgpu';
-    }
-  } catch {
-    // Fall back to WASM cleanly
-  }
-  return 'wasm';
-}
-
 export async function ensureKokoroReady(): Promise<KokoroInstance> {
   if (kokoroInstance) return kokoroInstance;
   if (loadingPromise) return loadingPromise;
@@ -88,18 +74,24 @@ export async function ensureKokoroReady(): Promise<KokoroInstance> {
     emitProgress({
       status: 'loading',
       percent: 5,
-      message: 'Initializing built-in Kokoro-82M neural engine...',
+      message: 'Loading built-in Kokoro-82M neural engine (WASM q8)...',
     });
 
     try {
-      const device = await detectDevice();
+      // Configure HuggingFace Transformers runtime for desktop webview / browser
+      const transformers = await import('@huggingface/transformers');
+      if (transformers?.env) {
+        transformers.env.allowLocalModels = false;
+        transformers.env.useBrowserCache = true;
+      }
+
       const { KokoroTTS } = await import('kokoro-js');
 
       const instance = (await KokoroTTS.from_pretrained(
         'onnx-community/Kokoro-82M-v1.0-ONNX',
         {
           dtype: 'q8',
-          device,
+          device: 'wasm',
           progress_callback: (info: unknown) => {
             const p = info as {
               status?: string;
@@ -122,7 +114,7 @@ export async function ensureKokoroReady(): Promise<KokoroInstance> {
       emitProgress({
         status: 'ready',
         percent: 100,
-        message: `Built-in Kokoro-82M ready (${device.toUpperCase()})`,
+        message: 'Built-in Kokoro-82M neural voice engine ready (cached locally)',
       });
       return instance;
     } catch (err) {
@@ -131,7 +123,7 @@ export async function ensureKokoroReady(): Promise<KokoroInstance> {
       emitProgress({
         status: 'error',
         percent: 0,
-        message: `Kokoro-82M unavailable: ${msg}`,
+        message: `Kokoro-82M load error: ${msg}`,
       });
       throw err;
     }
@@ -155,12 +147,33 @@ export async function synthesizeKokoroAudioUrl(
   if (cached) return cached;
 
   const tts = await ensureKokoroReady();
-  const audio = await tts.generate(text.trim(), {
-    voice: safeVoice,
-    speed: clampedSpeed,
+  emitProgress({
+    status: 'synthesizing',
+    percent: 100,
+    message: `Synthesizing Kokoro-82M (${safeVoice})...`,
   });
-  const blob = audio.toBlob();
-  const objectUrl = URL.createObjectURL(blob);
-  audioBlobCache.set(key, objectUrl);
-  return objectUrl;
+
+  try {
+    const audio = await tts.generate(text.trim(), {
+      voice: safeVoice,
+      speed: clampedSpeed,
+    });
+    const blob = audio.toBlob();
+    const objectUrl = URL.createObjectURL(blob);
+    audioBlobCache.set(key, objectUrl);
+    emitProgress({
+      status: 'ready',
+      percent: 100,
+      message: 'Built-in Kokoro-82M neural voice engine ready (cached locally)',
+    });
+    return objectUrl;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    emitProgress({
+      status: 'error',
+      percent: 0,
+      message: `Kokoro-82M synthesis error: ${msg}`,
+    });
+    throw err;
+  }
 }

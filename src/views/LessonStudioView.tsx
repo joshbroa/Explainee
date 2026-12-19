@@ -18,6 +18,7 @@ import { sfx } from '../audio/sfx';
 import { speakNarration, stopSpeaking } from '../audio/voice';
 import {
   createConcept,
+  createLesson,
   deleteConcept,
   generateLessonAutonomously,
   getCourseDetail,
@@ -253,13 +254,25 @@ export function LessonStudioView({
   };
 
   const handleAddManualConcept = async () => {
-    if (!activeLessonId) {
-      flashNotice('err', 'Create or generate a lesson first.');
-      return;
-    }
     try {
+      let targetLessonId = activeLessonId;
+      // Automatically create a draft lesson when adding a concept manually from scratch
+      if (!targetLessonId) {
+        const createdLesson = await createLesson({
+          courseId,
+          topicId: topicIdDraft || null,
+          title: lessonTitleDraft.trim() || 'Untitled Lesson',
+          estimatedMinutes: 15,
+        });
+        targetLessonId = createdLesson.id;
+        setActiveLessonId(createdLesson.id);
+        if (!lessonTitleDraft.trim()) {
+          setLessonTitleDraft(createdLesson.title);
+        }
+      }
+
       const created = await createConcept({
-        lessonId: activeLessonId,
+        lessonId: targetLessonId,
         title: `Concept ${concepts.length + 1}`,
         teachingGoal: 'Explain this concept clearly without spoilers.',
         slideDeckJson: JSON.stringify([
@@ -273,7 +286,7 @@ export function LessonStudioView({
         ]),
       });
       sfx.play('ui_click');
-      await loadCourseAndConcepts(activeLessonId);
+      await loadCourseAndConcepts(targetLessonId);
       setSelectedConceptId(created.id);
       onDataMutated();
     } catch (err) {
@@ -642,8 +655,50 @@ export function LessonStudioView({
         </div>
       ) : (
         <div className={`flex-1 min-h-0 flex overflow-hidden ${NORDIC.workspaceWrap}`}>
-          {/* Left 30%: Concept Outline */}
+          {/* Left 30%: Lesson Metadata + Concept Outline */}
           <aside className="w-[30%] h-full bg-white flex flex-col overflow-hidden">
+            {/* Inline Manual Lesson Title & Topic Bar */}
+            <div className="p-3 bg-[#F8FAFC] border-b border-[#E2E8F0] space-y-2 shrink-0">
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  placeholder="Manual lesson title..."
+                  value={lessonTitleDraft}
+                  onChange={(e) => setLessonTitleDraft(e.target.value)}
+                  onBlur={() => {
+                    if (activeLessonId && lessonTitleDraft.trim()) {
+                      void updateLesson({
+                        id: activeLessonId,
+                        title: lessonTitleDraft.trim(),
+                      }).then(() => onDataMutated());
+                    }
+                  }}
+                  className="flex-1 min-w-0 h-8 px-2.5 bg-white border border-[#CBD5E1] focus:border-[#2563EB] outline-none rounded text-[12px] font-semibold text-[#0F172A]"
+                />
+              </div>
+              <select
+                value={topicIdDraft}
+                onChange={(e) => {
+                  const nextTopic = e.target.value;
+                  setTopicIdDraft(nextTopic);
+                  if (activeLessonId) {
+                    void updateLesson({
+                      id: activeLessonId,
+                      topicId: nextTopic || null,
+                    }).then(() => onDataMutated());
+                  }
+                }}
+                className="w-full h-7 px-2 bg-white border border-[#CBD5E1] rounded text-[11px] text-[#334155]"
+              >
+                <option value="">Standalone (No Topic)</option>
+                {detail?.topics.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <header className="h-10 px-4 border-b border-[#E2E8F0] flex items-center justify-between shrink-0">
               <span className="text-[12px] font-semibold text-[#0F172A]">
                 Concepts ({concepts.length})

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
-import { ArrowLeft, Award, CheckCircle2, Gem, Sparkles } from 'lucide-react';
+import { ArrowLeft, Award, CheckCircle2, Gem, Sparkles, X } from 'lucide-react';
 import { sfx } from '../audio/sfx';
 import { stopSpeaking } from '../audio/voice';
 import {
@@ -51,6 +51,7 @@ export function LessonRunnerView({
   const [strokes, setStrokes] = useState<WhiteboardStroke[]>([]);
   const [sendingStudent, setSendingStudent] = useState(false);
   const [sendingMentor, setSendingMentor] = useState(false);
+  const [providerError, setProviderError] = useState<string | null>(null);
 
   // Stepped Fixed-Gem Turn Timer (locked per stage until 00:00, pauses automatically while AI thinks)
   const [timerStage, setTimerStage] = useState<TimerStageId>('S1');
@@ -120,6 +121,7 @@ export function LessonRunnerView({
   const handleSendStudentReply = async (text: string) => {
     if (!activeConcept) return;
     setSendingStudent(true);
+    setProviderError(null);
     try {
       const snapshotPng = whiteboardRef.current?.exportSnapshotPngBase64() ?? null;
       const availableGems = TIMER_STAGES[timerStage].gems;
@@ -157,6 +159,8 @@ export function LessonRunnerView({
         setTimerStage('S1');
         setSecondsLeft(TIMER_STAGES.S1.durationSec);
       }
+    } catch (err) {
+      setProviderError(err instanceof Error ? err.message : String(err));
     } finally {
       setSendingStudent(false);
     }
@@ -165,6 +169,7 @@ export function LessonRunnerView({
   const handleSendMentorMessage = async (text: string) => {
     if (!activeConcept) return;
     setSendingMentor(true);
+    setProviderError(null);
     try {
       const snapshotPng = whiteboardRef.current?.exportSnapshotPngBase64() ?? null;
       const updated = await sendMentorMessage({
@@ -175,6 +180,8 @@ export function LessonRunnerView({
       });
       sfx.play('ui_click');
       onSessionUpdate(updated);
+    } catch (err) {
+      setProviderError(err instanceof Error ? err.message : String(err));
     } finally {
       setSendingMentor(false);
     }
@@ -290,27 +297,43 @@ export function LessonRunnerView({
   );
 
   return (
-    <>
-      <div className="w-[60%] h-full min-w-0 min-h-0 flex flex-col">
-        {swappedFocus ? whiteboardPane(true) : chatPane(true)}
-      </div>
+    <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+      {providerError && (
+        <div className="px-4 py-1.5 bg-[#FEF2F2] border-b border-[#FECACA] text-[#CA3431] text-[12px] flex items-center justify-between gap-3 shrink-0">
+          <span className="truncate font-mono-tabular">{providerError}</span>
+          <button
+            type="button"
+            onClick={() => setProviderError(null)}
+            className="cursor-pointer shrink-0"
+            aria-label="Dismiss error"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
-      <div className={`w-[40%] h-full min-w-0 min-h-0 flex flex-col ${NORDIC.rightColGap}`}>
-        <div className="h-[56%] min-h-0 w-full flex flex-col">
-          {swappedFocus ? chatPane(false) : whiteboardPane(false)}
+      <div className={`flex-1 min-h-0 w-full flex overflow-hidden ${NORDIC.workspaceWrap}`}>
+        <div className="w-[60%] h-full min-w-0 min-h-0 flex flex-col">
+          {swappedFocus ? whiteboardPane(true) : chatPane(true)}
         </div>
-        <div className="h-[44%] min-h-0 w-full flex flex-col">
-          <TeachingMentorPane
-            mentorAgentId={profile.activeMentorAgentId}
-            snapshot={snapshot}
-            messages={mentorMessages}
-            settings={settings}
-            sending={sendingMentor}
-            onSendMentorMessage={handleSendMentorMessage}
-          />
+
+        <div className={`w-[40%] h-full min-w-0 min-h-0 flex flex-col ${NORDIC.rightColGap}`}>
+          <div className="h-[56%] min-h-0 w-full flex flex-col">
+            {swappedFocus ? chatPane(false) : whiteboardPane(false)}
+          </div>
+          <div className="h-[44%] min-h-0 w-full flex flex-col">
+            <TeachingMentorPane
+              mentorAgentId={profile.activeMentorAgentId}
+              snapshot={snapshot}
+              messages={mentorMessages}
+              settings={settings}
+              sending={sendingMentor}
+              onSendMentorMessage={handleSendMentorMessage}
+            />
+          </div>
         </div>
       </div>
-    </>
+    </div>
   );
 }
 

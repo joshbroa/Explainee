@@ -724,7 +724,7 @@ export function SettingsHubView({
                     Slide Narration & Mentor Voice (TTS)
                   </h2>
                   <p className="text-[12px] text-[#64748B]">
-                    Zero-setup OS Web Speech API by default, with optional local Kokoro-82M / Piper neural sidecar or OpenAI-compatible TTS.
+                    Built-in Kokoro-82M neural narration by default (~86 MB downloaded once &amp; cached locally), with optional local TTS sidecar, OpenAI TTS, or OS Web Speech fallback.
                   </p>
                 </div>
 
@@ -849,22 +849,41 @@ export function SettingsHubView({
                         )}
                       <button
                         type="button"
+                        disabled={
+                          bootstrap.settings.ttsProvider === 'builtin_kokoro' &&
+                          (kokoroProgress.status === 'loading' ||
+                            kokoroProgress.status === 'synthesizing')
+                        }
                         onClick={() =>
                           void speakNarration(
                             'Explainee neural narration is calibrated and ready for your next lesson.',
                             bootstrap.settings,
                           )
                         }
-                        className={`h-8 px-3 inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer ${NORDIC.primaryBtn}`}
+                        className={`h-8 px-3 inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer disabled:opacity-60 ${NORDIC.primaryBtn}`}
                       >
                         <Volume2 className="w-3.5 h-3.5" />
-                        <span>Preview Voice</span>
+                        <span>
+                          {bootstrap.settings.ttsProvider === 'builtin_kokoro' &&
+                          kokoroProgress.status === 'loading'
+                            ? `Loading (${kokoroProgress.percent}%)`
+                            : bootstrap.settings.ttsProvider === 'builtin_kokoro' &&
+                                kokoroProgress.status === 'synthesizing'
+                              ? 'Synthesizing...'
+                              : 'Preview Voice'}
+                        </span>
                       </button>
                     </div>
                   </div>
                   {bootstrap.settings.ttsProvider === 'builtin_kokoro' && kokoroProgress.message && (
                     <div className="space-y-1">
-                      <div className="text-[11px] text-[#475569] font-mono-tabular">
+                      <div
+                        className={`text-[11px] font-mono-tabular ${
+                          kokoroProgress.status === 'error'
+                            ? 'text-[#CA3431]'
+                            : 'text-[#475569]'
+                        }`}
+                      >
                         {kokoroProgress.message}
                       </div>
                       {kokoroProgress.status === 'loading' && (

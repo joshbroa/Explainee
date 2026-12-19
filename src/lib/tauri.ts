@@ -1654,14 +1654,43 @@ export async function sendMentorMessage(input: {
     createdAt: new Date().toISOString(),
   });
 
+  const priorMentorCount = session.messages.filter(
+    (m) => m.conceptId === input.conceptId && m.channel === 'mentor' && m.senderRole === 'mentor',
+  ).length;
+  const lower = input.userText.toLowerCase();
+  const prog = session.conceptsProgress[input.conceptId];
+  const remainingCount = prog
+    ? Math.max(1, prog.totalMarks - prog.clearedIndices.length)
+    : 1;
+
+  let mentorReply: string;
+  if (lower.includes('whiteboard') || Boolean(input.whiteboardPngBase64)) {
+    mentorReply =
+      'I can see your board sketch. Now translate what you drew into one crisp causal statement: what condition links those elements together?';
+  } else if (lower.includes('phase') || lower.includes('formula') || lower.includes('equation')) {
+    mentorReply =
+      'Think about the relationship between the two waves at the meeting point — when do they reinforce versus cancel? Put that exact relationship in your own words.';
+  } else if (lower.includes('mark') || lower.includes('miss') || lower.includes('hint')) {
+    mentorReply =
+      priorMentorCount % 2 === 0
+        ? `You still have ${remainingCount} unexplained checkpoint${remainingCount === 1 ? '' : 's'}. Ask yourself: what happens first, and what exact physical condition must be met for the outcome to hold?`
+        : `Focus on the missing link between cause and effect (${remainingCount} checkpoint${remainingCount === 1 ? '' : 's'} left). Try walking through a concrete example step by step to Alex.`;
+  } else {
+    const rotatingHints = [
+      'Try sketching the interacting parts on the whiteboard and trace what changes first — then state that exact condition in one clear sentence.',
+      'Break it into two beats: first name the underlying mechanism, then specify the exact condition under which it occurs.',
+      'Imagine Alex asks "why does that happen instead of the opposite?" — answering that contrast usually unlocks the missing checkpoint.',
+    ];
+    mentorReply = rotatingHints[priorMentorCount % rotatingHints.length];
+  }
+
   session.messages.push({
     id: makeUuid(),
     sessionId: session.sessionId,
     conceptId: input.conceptId,
     channel: 'mentor',
     senderRole: 'mentor',
-    content:
-      'Good question. Try sketching the interacting parts on the whiteboard and trace what changes first — then state that exact condition in one clear sentence.',
+    content: mentorReply,
     hasWhiteboard: false,
     chessRating: null,
     marksAwarded: null,

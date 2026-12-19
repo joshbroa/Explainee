@@ -52,6 +52,17 @@ interface WhiteboardPaneProps {
   setStrokes: React.Dispatch<React.SetStateAction<WhiteboardStroke[]>>;
 }
 
+const WORLD_W = 800;
+const WORLD_H = 600;
+
+function getViewportTransform(width: number, height: number) {
+  // Uniform isotropic scale (identical on X and Y) so expanding/swapping NEVER stretches drawings
+  const scale = Math.max(0.1, Math.min(width / WORLD_W, height / WORLD_H));
+  const offsetX = (width - WORLD_W * scale) / 2;
+  const offsetY = (height - WORLD_H * scale) / 2;
+  return { scale, offsetX, offsetY };
+}
+
 export const WhiteboardPane = forwardRef<WhiteboardHandle, WhiteboardPaneProps>(
   function WhiteboardPane(
     { conceptLabel, isPrimary, onSwapFocus, strokes, setStrokes },
@@ -110,6 +121,8 @@ export const WhiteboardPane = forwardRef<WhiteboardHandle, WhiteboardPaneProps>(
     const renderStrokes = useCallback(
       (ctx: CanvasRenderingContext2D, width: number, height: number, list: WhiteboardStroke[]) => {
         ctx.clearRect(0, 0, width, height);
+        const { scale, offsetX, offsetY } = getViewportTransform(width, height);
+
         for (const stroke of list) {
           if (!stroke.points.length) continue;
           ctx.save();
@@ -118,45 +131,45 @@ export const WhiteboardPane = forwardRef<WhiteboardHandle, WhiteboardPaneProps>(
 
           if (stroke.tool === 'eraser') {
             ctx.globalCompositeOperation = 'destination-out';
-            ctx.lineWidth = 18;
+            ctx.lineWidth = 22 * scale;
           } else if (stroke.tool === 'highlighter') {
             ctx.globalCompositeOperation = 'source-over';
             ctx.strokeStyle = stroke.color;
             ctx.globalAlpha = 0.28;
-            ctx.lineWidth = 14;
+            ctx.lineWidth = 18 * scale;
           } else {
             ctx.globalCompositeOperation = 'source-over';
             ctx.strokeStyle = stroke.color;
-            ctx.lineWidth = stroke.width || 2.4;
+            ctx.lineWidth = Math.max(1.5, (stroke.width || 3) * scale);
           }
 
           if (stroke.tool === 'line' && stroke.points.length >= 2) {
             const p0 = stroke.points[0];
             const p1 = stroke.points[stroke.points.length - 1];
             ctx.beginPath();
-            ctx.moveTo(p0.x * width, p0.y * height);
-            ctx.lineTo(p1.x * width, p1.y * height);
+            ctx.moveTo(offsetX + p0.x * scale, offsetY + p0.y * scale);
+            ctx.lineTo(offsetX + p1.x * scale, offsetY + p1.y * scale);
             ctx.stroke();
           } else if (stroke.tool === 'rect' && stroke.points.length >= 2) {
             const p0 = stroke.points[0];
             const p1 = stroke.points[stroke.points.length - 1];
             ctx.strokeRect(
-              p0.x * width,
-              p0.y * height,
-              (p1.x - p0.x) * width,
-              (p1.y - p0.y) * height,
+              offsetX + p0.x * scale,
+              offsetY + p0.y * scale,
+              (p1.x - p0.x) * scale,
+              (p1.y - p0.y) * scale,
             );
           } else {
             ctx.beginPath();
             stroke.points.forEach((pt, idx) => {
-              const x = pt.x * width;
-              const y = pt.y * height;
+              const x = offsetX + pt.x * scale;
+              const y = offsetY + pt.y * scale;
               if (idx === 0) ctx.moveTo(x, y);
               else ctx.lineTo(x, y);
             });
             if (stroke.points.length === 1) {
-              const x = stroke.points[0].x * width;
-              const y = stroke.points[0].y * height;
+              const x = offsetX + stroke.points[0].x * scale;
+              const y = offsetY + stroke.points[0].y * scale;
               ctx.lineTo(x + 0.1, y + 0.1);
             }
             ctx.stroke();
@@ -208,7 +221,7 @@ export const WhiteboardPane = forwardRef<WhiteboardHandle, WhiteboardPaneProps>(
       }
     }, [canvasSize, strokes, renderBackdrop, renderStrokes]);
 
-    const getNormalizedPoint = (
+    const getWorldPoint = (
       e: MouseEvent<HTMLCanvasElement> | TouchEvent<HTMLCanvasElement>,
     ): WhiteboardPoint | null => {
       const canvas = drawCanvasRef.current;
@@ -217,22 +230,23 @@ export const WhiteboardPane = forwardRef<WhiteboardHandle, WhiteboardPaneProps>(
       const clientX = 'touches' in e ? e.touches[0]?.clientX : e.clientX;
       const clientY = 'touches' in e ? e.touches[0]?.clientY : e.clientY;
       if (clientX === undefined || clientY === undefined) return null;
+      const { scale, offsetX, offsetY } = getViewportTransform(rect.width, rect.height);
       return {
-        x: Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)),
-        y: Math.max(0, Math.min(1, (clientY - rect.top) / rect.height)),
+        x: (clientX - rect.left - offsetX) / scale,
+        y: (clientY - rect.top - offsetY) / scale,
       };
     };
 
     const handleStart = (
       e: MouseEvent<HTMLCanvasElement> | TouchEvent<HTMLCanvasElement>,
     ) => {
-      const pt = getNormalizedPoint(e);
+      const pt = getWorldPoint(e);
       if (!pt) return;
       isDrawingRef.current = true;
       const next: WhiteboardStroke = {
         tool,
         color: inkColor,
-        width: 2.4,
+        width: 3,
         points: [pt],
       };
       currentStrokeRef.current = next;
@@ -244,7 +258,7 @@ export const WhiteboardPane = forwardRef<WhiteboardHandle, WhiteboardPaneProps>(
       e: MouseEvent<HTMLCanvasElement> | TouchEvent<HTMLCanvasElement>,
     ) => {
       if (!isDrawingRef.current || !currentStrokeRef.current) return;
-      const pt = getNormalizedPoint(e);
+      const pt = getWorldPoint(e);
       if (!pt) return;
       if (tool === 'line' || tool === 'rect') {
         currentStrokeRef.current.points = [currentStrokeRef.current.points[0], pt];

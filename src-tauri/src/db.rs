@@ -26,11 +26,18 @@ struct Migration {
     sql: &'static str,
 }
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "001_initial_schema",
-    sql: include_str!("../migrations/001_initial_schema.sql"),
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "001_initial_schema",
+        sql: include_str!("../migrations/001_initial_schema.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "002_default_builtin_kokoro",
+        sql: include_str!("../migrations/002_default_builtin_kokoro.sql"),
+    },
+];
 
 pub struct Database {
     conn: Mutex<Connection>,
