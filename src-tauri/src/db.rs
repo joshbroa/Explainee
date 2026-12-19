@@ -26,11 +26,18 @@ struct Migration {
     sql: &'static str,
 }
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "001_initial_schema",
-    sql: include_str!("../migrations/001_initial_schema.sql"),
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "001_initial_schema",
+        sql: include_str!("../migrations/001_initial_schema.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "002_default_builtin_kokoro",
+        sql: include_str!("../migrations/002_default_builtin_kokoro.sql"),
+    },
+];
 
 pub struct Database {
     conn: Mutex<Connection>,
@@ -72,7 +79,7 @@ impl Database {
         &self.app_data_dir
     }
 
-    fn lock_conn(&self) -> AppResult<std::sync::MutexGuard<'_, Connection>> {
+    pub(crate) fn lock_conn(&self) -> AppResult<std::sync::MutexGuard<'_, Connection>> {
         self.conn
             .lock()
             .map_err(|_| AppError::State("SQLite connection mutex poisoned".into()))
@@ -139,7 +146,7 @@ impl Database {
                 sfx_muted, sfx_volume, animation_intensity, updated_at
              ) VALUES (
                 1, 'cli', 'mock_demo', '{}', 1,
-                'web_speech', 'default', 1.0, 'web_speech',
+                'builtin_kokoro', 'af_bella', 1.0, 'web_speech',
                 0, 70, 'full', ?1
              )",
             params![now],
@@ -287,7 +294,7 @@ impl Database {
         if let Some(tts_provider) = input.tts_provider {
             if !matches!(
                 tts_provider.as_str(),
-                "web_speech" | "local_kokoro" | "openai_tts"
+                "builtin_kokoro" | "web_speech" | "local_kokoro" | "openai_tts"
             ) {
                 return Err(AppError::Validation(format!(
                     "Invalid TTS provider '{tts_provider}'"

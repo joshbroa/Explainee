@@ -4,6 +4,7 @@ mod commands;
 mod db;
 mod error;
 mod ingestion;
+mod lesson_engine;
 mod models;
 mod voice;
 
@@ -55,6 +56,10 @@ pub fn run() {
             commands::generate_lesson_autonomously,
             commands::synthesize_tts_audio,
             commands::transcribe_stt_audio,
+            commands::start_or_resume_lesson_session,
+            commands::advance_lesson_step,
+            commands::submit_teaching_reply,
+            commands::send_mentor_message,
             commands::list_courses,
             commands::get_course_detail,
             commands::create_course,

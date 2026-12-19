@@ -17,6 +17,12 @@ import {
 } from 'lucide-react';
 import { sfx, SfxCue } from '../audio/sfx';
 import {
+  ensureKokoroReady,
+  KOKORO_VOICES,
+  KokoroLoadProgress,
+  subscribeKokoroProgress,
+} from '../audio/kokoro';
+import {
   isWebSpeechRecognitionSupported,
   speakNarration,
   startWebVoiceCapture,
@@ -130,6 +136,11 @@ export function SettingsHubView({
   const [micActive, setMicActive] = useState(false);
   const [micTranscript, setMicTranscript] = useState('');
   const [stopMicFn, setStopMicFn] = useState<(() => void) | null>(null);
+  const [kokoroProgress, setKokoroProgress] = useState<KokoroLoadProgress>({
+    status: 'idle',
+    percent: 0,
+    message: '',
+  });
 
   // Learner identity
   const [nameDraft, setNameDraft] = useState(bootstrap.profile.displayName);
@@ -143,7 +154,9 @@ export function SettingsHubView({
     void detectCliProviders().then(setCliTools);
     void getMcpServerStatus().then(setMcpStatus);
     void listApiKeyStatuses().then(setKeyStatuses);
+    const unsubKokoro = subscribeKokoroProgress(setKokoroProgress);
     return () => {
+      unsubKokoro();
       stopSpeaking();
     };
   }, []);
@@ -711,7 +724,7 @@ export function SettingsHubView({
                     Slide Narration & Mentor Voice (TTS)
                   </h2>
                   <p className="text-[12px] text-[#64748B]">
-                    Zero-setup OS Web Speech API by default, with optional local Kokoro-82M / Piper neural sidecar or OpenAI-compatible TTS.
+                    Built-in Kokoro-82M neural narration by default (~86 MB downloaded once &amp; cached locally), with optional local TTS sidecar, OpenAI TTS, or OS Web Speech fallback.
                   </p>
                 </div>
 
@@ -719,19 +732,24 @@ export function SettingsHubView({
                   {(
                     [
                       {
-                        id: 'web_speech' as TtsProviderId,
-                        name: 'OS / Web Speech API (Zero Setup)',
-                        note: 'Uses installed operating system voices immediately offline',
+                        id: 'builtin_kokoro' as TtsProviderId,
+                        name: 'Built-In Kokoro-82M Neural TTS (Recommended · Zero Setup)',
+                        note: 'Runs natively inside Explainee (WebGPU/WASM) — downloads ~86 MB once & caches locally',
                       },
                       {
                         id: 'local_kokoro' as TtsProviderId,
-                        name: 'Local Neural TTS (Kokoro-82M / Piper Sidecar)',
+                        name: 'External Local TTS Sidecar (Kokoro / Piper HTTP)',
                         note: aiConfig.localTtsUrl,
                       },
                       {
                         id: 'openai_tts' as TtsProviderId,
                         name: 'OpenAI-Compatible TTS API',
                         note: 'Uses API key from OS Keyring with local audio caching',
+                      },
+                      {
+                        id: 'web_speech' as TtsProviderId,
+                        name: 'OS / Web Speech API (Lightweight Fallback)',
+                        note: 'Basic operating system synthesizer with zero model download',
                       },
                     ] as const
                   ).map((item) => {
@@ -808,25 +826,76 @@ export function SettingsHubView({
                       }}
                       className="h-8 px-2.5 bg-white border border-[#CBD5E1] rounded text-[12px] text-[#0F172A]"
                     >
+                      {KOKORO_VOICES.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label} — {v.note}
+                        </option>
+                      ))}
                       <option value="default">System Default Voice</option>
-                      <option value="af_bella">Bella (Kokoro-82M)</option>
-                      <option value="bf_emma">Emma UK (Kokoro-82M)</option>
-                      <option value="bm_george">George UK (Kokoro-82M)</option>
                     </select>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void speakNarration(
-                          'Explainee voice narration is calibrated and ready for your next lesson.',
-                          bootstrap.settings,
-                        )
-                      }
-                      className={`h-8 px-3 inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer ${NORDIC.secondaryBtn}`}
-                    >
-                      <Volume2 className="w-3.5 h-3.5 text-[#2563EB]" />
-                      <span>Preview Voice</span>
-                    </button>
+                    <div className="flex items-center gap-2">
+                      {bootstrap.settings.ttsProvider === 'builtin_kokoro' &&
+                        kokoroProgress.status !== 'ready' && (
+                          <button
+                            type="button"
+                            disabled={kokoroProgress.status === 'loading'}
+                            onClick={() => void ensureKokoroReady()}
+                            className={`h-8 px-2.5 text-[11px] font-medium cursor-pointer disabled:opacity-50 ${NORDIC.secondaryBtn}`}
+                          >
+                            {kokoroProgress.status === 'loading'
+                              ? `Caching ${kokoroProgress.percent}%`
+                              : 'Preload Kokoro-82M'}
+                          </button>
+                        )}
+                      <button
+                        type="button"
+                        disabled={
+                          bootstrap.settings.ttsProvider === 'builtin_kokoro' &&
+                          (kokoroProgress.status === 'loading' ||
+                            kokoroProgress.status === 'synthesizing')
+                        }
+                        onClick={() =>
+                          void speakNarration(
+                            'Explainee neural narration is calibrated and ready for your next lesson.',
+                            bootstrap.settings,
+                          )
+                        }
+                        className={`h-8 px-3 inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer disabled:opacity-60 ${NORDIC.primaryBtn}`}
+                      >
+                        <Volume2 className="w-3.5 h-3.5" />
+                        <span>
+                          {bootstrap.settings.ttsProvider === 'builtin_kokoro' &&
+                          kokoroProgress.status === 'loading'
+                            ? `Loading (${kokoroProgress.percent}%)`
+                            : bootstrap.settings.ttsProvider === 'builtin_kokoro' &&
+                                kokoroProgress.status === 'synthesizing'
+                              ? 'Synthesizing...'
+                              : 'Preview Voice'}
+                        </span>
+                      </button>
+                    </div>
                   </div>
+                  {bootstrap.settings.ttsProvider === 'builtin_kokoro' && kokoroProgress.message && (
+                    <div className="space-y-1">
+                      <div
+                        className={`text-[11px] font-mono-tabular ${
+                          kokoroProgress.status === 'error'
+                            ? 'text-[#CA3431]'
+                            : 'text-[#475569]'
+                        }`}
+                      >
+                        {kokoroProgress.message}
+                      </div>
+                      {kokoroProgress.status === 'loading' && (
+                        <div className="h-1.5 w-full bg-[#E2E8F0] rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-[#2563EB] transition-all duration-300"
+                            style={{ width: `${kokoroProgress.percent}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 

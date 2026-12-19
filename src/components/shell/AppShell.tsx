@@ -9,6 +9,7 @@ interface AppShellProps {
   navExpanded: boolean;
   crumbParent: string;
   crumbCurrent: string;
+  headerCenter?: ReactNode;
   profile: UserProfile;
   onToggleNav: () => void;
   onSelectSection: (section: NavSectionId) => void;
@@ -20,6 +21,7 @@ export function AppShell({
   navExpanded,
   crumbParent,
   crumbCurrent,
+  headerCenter,
   profile,
   onToggleNav,
   onSelectSection,
@@ -40,6 +42,7 @@ export function AppShell({
         <TopHeader
           crumbParent={crumbParent}
           crumbCurrent={crumbCurrent}
+          headerCenter={headerCenter}
           profile={profile}
           onNavigate={onSelectSection}
         />

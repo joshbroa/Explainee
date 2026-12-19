@@ -62,9 +62,9 @@ pub async fn synthesize_tts(
     input: SynthesizeTtsInput,
 ) -> AppResult<SynthesizeTtsResult> {
     let provider = input.provider.as_deref().unwrap_or(default_provider);
-    if provider == "web_speech" {
+    if provider == "web_speech" || provider == "builtin_kokoro" {
         return Ok(SynthesizeTtsResult {
-            use_web_speech: true,
+            use_web_speech: provider == "web_speech",
             audio_base64: None,
             mime_type: "audio/mpeg".into(),
             cached_relative_path: None,
