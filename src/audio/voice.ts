@@ -1,9 +1,12 @@
 import { synthesizeTtsAudio } from '../lib/tauri';
 import { AppSettings } from '../types/domain';
+import { synthesizeKokoroAudioUrl } from './kokoro';
 
 let activeAudioEl: HTMLAudioElement | null = null;
+let playbackToken = 0;
 
 export function stopSpeaking(): void {
+  playbackToken += 1;
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     window.speechSynthesis.cancel();
   }
@@ -27,14 +30,42 @@ export async function speakNarration(
   onEnd?: () => void,
 ): Promise<void> {
   stopSpeaking();
+  const myToken = playbackToken;
   const clean = text.trim();
   if (!clean) {
     onEnd?.();
     return;
   }
 
-  // Try Rust TTS backend when local Kokoro/Piper or OpenAI TTS is configured
-  if (settings.ttsProvider !== 'web_speech') {
+  // 1) Built-in Zero-Setup Kokoro-82M Neural TTS (Default — crisp studio quality!)
+  if (settings.ttsProvider === 'builtin_kokoro') {
+    try {
+      const audioUrl = await synthesizeKokoroAudioUrl(
+        clean,
+        settings.ttsVoiceId || 'af_bella',
+        settings.ttsSpeed || 1.0,
+      );
+      if (myToken !== playbackToken) return;
+      const audio = new Audio(audioUrl);
+      activeAudioEl = audio;
+      audio.onended = () => {
+        if (activeAudioEl === audio) activeAudioEl = null;
+        onEnd?.();
+      };
+      audio.onerror = () => {
+        if (activeAudioEl === audio) activeAudioEl = null;
+        onEnd?.();
+      };
+      await audio.play();
+      return;
+    } catch {
+      // Gracefully fall back to Web Speech API if offline before first model cache
+      if (myToken !== playbackToken) return;
+    }
+  }
+
+  // 2) External Local Sidecar (Kokoro/Piper) or OpenAI-compatible TTS via Rust
+  if (settings.ttsProvider === 'local_kokoro' || settings.ttsProvider === 'openai_tts') {
     try {
       const result = await synthesizeTtsAudio({
         text: clean,
@@ -42,26 +73,27 @@ export async function speakNarration(
         voiceId: settings.ttsVoiceId,
         speed: settings.ttsSpeed,
       });
+      if (myToken !== playbackToken) return;
       if (!result.useWebSpeech && result.audioBase64) {
         const audio = new Audio(`data:${result.mimeType};base64,${result.audioBase64}`);
-        audio.playbackRate = 1.0;
         activeAudioEl = audio;
         audio.onended = () => {
-          activeAudioEl = null;
+          if (activeAudioEl === audio) activeAudioEl = null;
           onEnd?.();
         };
         audio.onerror = () => {
-          activeAudioEl = null;
+          if (activeAudioEl === audio) activeAudioEl = null;
           onEnd?.();
         };
         await audio.play();
         return;
       }
     } catch {
-      // Fall back gracefully to zero-setup OS Web Speech API if local sidecar is offline
+      if (myToken !== playbackToken) return;
     }
   }
 
+  // 3) Zero-setup OS Web Speech API fallback
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
     onEnd?.();
     return;
@@ -89,7 +121,9 @@ interface SpeechRecognitionLike {
   continuous: boolean;
   interimResults: boolean;
   lang: string;
-  onresult: ((ev: { results: ArrayLike<{ 0: { transcript: string }; isFinal?: boolean }> }) => void) | null;
+  onresult:
+    | ((ev: { results: ArrayLike<{ 0: { transcript: string }; isFinal?: boolean }> }) => void)
+    | null;
   onerror: ((ev: { error: string }) => void) | null;
   onend: (() => void) | null;
   start: () => void;

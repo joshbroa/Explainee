@@ -13,6 +13,9 @@ use crate::ai::{resolve_provider, AiProviderConfig, CliToolStatus, ProviderHealt
 use crate::archive;
 use crate::db::Database;
 use crate::error::AppResult;
+use crate::lesson_engine::{
+    self, LessonSessionView, SendMentorMessageInput, SubmitTeachingReplyInput,
+};
 use crate::models::{
     AddContextAssetBytesInput, AddContextAssetPathInput, BootstrapState, ConceptRecord,
     ContextAssetPreview, ContextAssetRecord, CourseDetail, CourseSummary, CreateConceptInput,
@@ -170,6 +173,42 @@ pub async fn transcribe_stt_audio(
     let bootstrap = db.get_bootstrap_state()?;
     let cfg = AiProviderConfig::from_json_str(&bootstrap.settings.ai_config_json);
     transcribe_stt(&cfg, &bootstrap.settings.stt_provider, input).await
+}
+
+// --- Interleaved Lesson Engine & Dual-Agent Teaching Arena ---
+
+#[tauri::command]
+pub fn start_or_resume_lesson_session(
+    db: State<'_, Arc<Database>>,
+    lesson_id: String,
+    preferred_mode: Option<String>,
+) -> AppResult<LessonSessionView> {
+    lesson_engine::start_or_resume_lesson_session(&db, &lesson_id, preferred_mode.as_deref())
+}
+
+#[tauri::command]
+pub fn advance_lesson_step(
+    db: State<'_, Arc<Database>>,
+    session_id: String,
+    target_step_index: Option<usize>,
+) -> AppResult<LessonSessionView> {
+    lesson_engine::advance_lesson_step(&db, &session_id, target_step_index)
+}
+
+#[tauri::command]
+pub async fn submit_teaching_reply(
+    db: State<'_, Arc<Database>>,
+    input: SubmitTeachingReplyInput,
+) -> AppResult<LessonSessionView> {
+    lesson_engine::submit_teaching_reply(&db, input).await
+}
+
+#[tauri::command]
+pub async fn send_mentor_message(
+    db: State<'_, Arc<Database>>,
+    input: SendMentorMessageInput,
+) -> AppResult<LessonSessionView> {
+    lesson_engine::send_mentor_message(&db, input).await
 }
 
 // --- Courses ---

@@ -64,6 +64,7 @@ interface CoursesViewProps {
   initialCourseId: string | null;
   onActiveCourseChange: (courseTitle: string | null) => void;
   onOpenStudio: (courseId: string, lessonId: string | null) => void;
+  onLaunchLesson: (lessonId: string, mode: 'learn' | 'teach') => void;
   onDataMutated: () => void;
 }
 
@@ -85,6 +86,7 @@ export function CoursesView({
   initialCourseId,
   onActiveCourseChange,
   onOpenStudio,
+  onLaunchLesson,
   onDataMutated,
 }: CoursesViewProps) {
   const [courses, setCourses] = useState<CourseSummary[]>([]);
@@ -613,6 +615,34 @@ export function CoursesView({
             <Clock className="w-3 h-3" />
             <span>{lesson.estimatedMinutes}m</span>
           </span>
+          {lesson.conceptCount > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  sfx.play('nav_switch');
+                  onLaunchLesson(lesson.id, 'learn');
+                }}
+                className={`h-7 px-2 text-[11px] font-medium cursor-pointer ${NORDIC.ghostBtn}`}
+              >
+                Learn
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  sfx.play('nav_switch');
+                  onLaunchLesson(lesson.id, 'teach');
+                }}
+                className={`h-7 px-2.5 text-[11px] font-semibold cursor-pointer ${
+                  lesson.status === 'in_progress'
+                    ? NORDIC.primaryBtn
+                    : NORDIC.secondaryBtn
+                }`}
+              >
+                Teach
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={() => {

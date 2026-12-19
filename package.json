@@ -16,6 +16,7 @@
     "@tauri-apps/plugin-fs": "^2.2.1",
     "@tauri-apps/plugin-opener": "^2.2.6",
     "canvas-confetti": "^1.9.3",
+    "kokoro-js": "^1.2.1",
     "lucide-react": "^0.511.0",
     "motion": "^12.12.1",
     "react": "^19.1.0",

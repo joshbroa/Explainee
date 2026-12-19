@@ -2,6 +2,7 @@ export type NavSectionId =
   | 'home'
   | 'courses'
   | 'studio'
+  | 'lesson'
   | 'consolidation'
   | 'shop'
   | 'profile'
@@ -14,7 +15,7 @@ export type LessonStatus = 'draft' | 'ready' | 'in_progress' | 'completed';
 export type AssetKind = 'document' | 'slides' | 'past_paper' | 'image' | 'notes';
 
 export type AiTier = 'cli' | 'byok' | 'local' | 'mock';
-export type TtsProviderId = 'web_speech' | 'local_kokoro' | 'openai_tts';
+export type TtsProviderId = 'builtin_kokoro' | 'web_speech' | 'local_kokoro' | 'openai_tts';
 export type SttProviderId = 'web_speech' | 'local_whisper' | 'openai_stt';
 
 export interface AvatarConfig {
@@ -392,6 +393,78 @@ export interface SynthesizeTtsResult {
 export interface TranscribeSttResult {
   transcript: string;
   provider: string;
+}
+
+// ============================================================================
+// MILESTONE 4 — INTERLEAVED LESSON ENGINE & DUAL-AGENT TEACHING ARENA
+// ============================================================================
+
+export interface LessonStep {
+  id: string;
+  mode: 'learn' | 'teach';
+  conceptId: string;
+  conceptIndex: number;
+  shortLabel: string;
+  fullLabel: string;
+}
+
+export interface RedactedCriterion {
+  index: number;
+  cleared: boolean;
+  obscured: boolean;
+  text: string;
+}
+
+export interface RatingEvaluation {
+  ratingId: string;
+  marksAwarded: number;
+  marksTotal: number;
+  isFirstAttempt: boolean;
+  concise: boolean;
+  rationale: string;
+  criteria: RedactedCriterion[];
+}
+
+export interface SessionMessageDto {
+  id: string;
+  sessionId: string;
+  conceptId: string | null;
+  channel: 'student' | 'mentor';
+  senderRole: 'student' | 'mentor' | 'user' | 'system';
+  content: string;
+  hasWhiteboard: boolean;
+  chessRating: string | null;
+  marksAwarded: number | null;
+  marksTotal: number | null;
+  marksLabel: string | null;
+  sourceLabel: string | null;
+  evaluation: RatingEvaluation | null;
+  gemsAwarded: number;
+  createdAt: string;
+}
+
+export interface ActiveTeachSnapshot {
+  conceptId: string;
+  conceptTitle: string;
+  teachingGoal: string;
+  marksAwarded: number;
+  marksTotal: number;
+  firstAttemptDone: boolean;
+  mastered: boolean;
+  criteria: RedactedCriterion[];
+}
+
+export interface LessonSessionView {
+  sessionId: string;
+  lesson: LessonRecord;
+  concepts: ConceptRecord[];
+  steps: LessonStep[];
+  currentStepIndex: number;
+  status: string;
+  messages: SessionMessageDto[];
+  teachSnapshot: ActiveTeachSnapshot | null;
+  totalGemsEarned: number;
+  totalXpEarned: number;
 }
 
 export const DEFAULT_AVATAR_CONFIG: AvatarConfig = {

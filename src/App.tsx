@@ -1,15 +1,23 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Layers, ShoppingBag, User } from 'lucide-react';
+import { Clock, Layers, ShoppingBag, User } from 'lucide-react';
 import { sfx } from './audio/sfx';
+import { stopSpeaking } from './audio/voice';
 import { AppShell } from './components/shell/AppShell';
-import { getBootstrapState, updateUserPreferences } from './lib/tauri';
+import {
+  advanceLessonStep,
+  getBootstrapState,
+  startOrResumeLessonSession,
+  updateUserPreferences,
+} from './lib/tauri';
 import {
   BootstrapState,
+  LessonSessionView,
   NavSectionId,
   UpdatePreferencesInput,
 } from './types/domain';
 import { CoursesView } from './views/CoursesView';
 import { HomeView } from './views/HomeView';
+import { LessonRunnerView } from './views/LessonRunnerView';
 import { LessonStudioView } from './views/LessonStudioView';
 import { SectionStubView } from './views/SectionStubView';
 import { SettingsHubView } from './views/SettingsHubView';
@@ -21,6 +29,7 @@ const SECTION_META: Record<
   home: { crumbParent: 'Explainee', crumbCurrent: 'Home Dashboard' },
   courses: { crumbParent: 'Courses', crumbCurrent: 'Library & Context Vault' },
   studio: { crumbParent: 'Courses', crumbCurrent: 'Lesson Studio' },
+  lesson: { crumbParent: 'Courses', crumbCurrent: 'Active Lesson' },
   consolidation: { crumbParent: 'Spaced Repetition', crumbCurrent: 'Consolidation Hub' },
   shop: { crumbParent: 'Rewards', crumbCurrent: 'Gem Shop & Agent Roster' },
   profile: { crumbParent: 'Learner', crumbCurrent: 'Character Creator & Stats' },
@@ -35,6 +44,7 @@ export default function App() {
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
   const [studioLessonId, setStudioLessonId] = useState<string | null>(null);
   const [activeCourseTitle, setActiveCourseTitle] = useState<string | null>(null);
+  const [activeSession, setActiveSession] = useState<LessonSessionView | null>(null);
 
   const refreshBootstrap = useCallback(async () => {
     try {
@@ -66,27 +76,53 @@ export default function App() {
       updated.settings.animationIntensity;
   };
 
+  const handleSelectSection = (section: NavSectionId) => {
+    if (section !== activeSection) stopSpeaking();
+    setActiveSection(section);
+  };
+
   const handleOpenCourse = (courseId: string | null) => {
+    stopSpeaking();
     setSelectedCourseId(courseId);
     setActiveSection('courses');
   };
 
   const handleOpenStudio = (courseId: string, lessonId: string | null) => {
+    stopSpeaking();
     setSelectedCourseId(courseId);
     setStudioLessonId(lessonId);
     setActiveSection('studio');
   };
 
+  const handleLaunchLesson = async (lessonId: string, mode: 'learn' | 'teach') => {
+    try {
+      stopSpeaking();
+      const session = await startOrResumeLessonSession(lessonId, mode);
+      setActiveSession(session);
+      setSelectedCourseId(session.lesson.courseId);
+      setActiveSection('lesson');
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   if (loadError) {
     return (
       <div className="h-screen w-screen overflow-hidden flex items-center justify-center bg-[#F4F6F9] p-6">
-        <div className="max-w-md bg-white border border-[#E2E8F0] rounded-lg p-5 space-y-2">
+        <div className="max-w-md bg-white border border-[#E2E8F0] rounded-lg p-5 space-y-3">
           <h1 className="text-[14px] font-semibold text-[#CA3431]">
-            Failed to initialize Explainee
+            Explainee Notice
           </h1>
           <p className="text-[12px] text-[#475569] font-mono-tabular break-words">
             {loadError}
           </p>
+          <button
+            type="button"
+            onClick={() => setLoadError(null)}
+            className="h-8 px-3 rounded-md bg-[#2563EB] text-white text-[12px] font-semibold cursor-pointer"
+          >
+            Dismiss
+          </button>
         </div>
       </div>
     );
@@ -104,13 +140,69 @@ export default function App() {
 
   const baseMeta = SECTION_META[activeSection];
   const crumbParent =
-    activeSection === 'studio' && activeCourseTitle
+    (activeSection === 'studio' || activeSection === 'lesson') && activeCourseTitle
       ? activeCourseTitle
       : baseMeta.crumbParent;
   const crumbCurrent =
-    activeSection === 'courses' && activeCourseTitle
-      ? activeCourseTitle
-      : baseMeta.crumbCurrent;
+    activeSection === 'lesson' && activeSession
+      ? activeSession.lesson.title
+      : activeSection === 'courses' && activeCourseTitle
+        ? activeCourseTitle
+        : baseMeta.crumbCurrent;
+
+  // Nordic Native Interleaved Lesson Step Track inside TopHeader when in an active lesson
+  const lessonHeaderTrack =
+    activeSection === 'lesson' && activeSession ? (
+      <>
+        <div className="hidden lg:flex items-center gap-2 pl-3 border-l border-[#CBD5E1]">
+          {activeSession.steps.map((step, idx) => {
+            const isActive = idx === activeSession.currentStepIndex;
+            const isDone =
+              idx < activeSession.currentStepIndex ||
+              activeSession.status === 'completed';
+            const displayLabel = isActive
+              ? step.mode === 'teach'
+                ? `Teach C${step.conceptIndex}`
+                : `Learn C${step.conceptIndex}`
+              : step.shortLabel;
+            return (
+              <button
+                key={step.id}
+                type="button"
+                onClick={async () => {
+                  const updated = await advanceLessonStep(activeSession.sessionId, idx);
+                  sfx.play('ui_click');
+                  setActiveSession(updated);
+                }}
+                className="flex flex-col gap-0.5 text-left cursor-pointer group"
+                title={step.fullLabel}
+              >
+                <div
+                  className={`h-1.5 rounded-full transition-all ${
+                    isActive
+                      ? 'w-12 bg-[#2563EB]'
+                      : isDone
+                        ? 'w-6 bg-[#60A5FA]'
+                        : 'w-5 bg-[#CBD5E1] group-hover:bg-[#94A3B8]'
+                  }`}
+                />
+                <span
+                  className={`text-[10px] leading-none font-mono-tabular ${
+                    isActive ? 'font-semibold text-[#2563EB]' : 'text-[#64748B]'
+                  }`}
+                >
+                  {displayLabel}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        <div className="hidden xl:flex items-center gap-1 text-[11px] text-[#64748B] font-mono-tabular shrink-0">
+          <Clock className="w-3 h-3" />
+          <span>~{activeSession.lesson.estimatedMinutes}m</span>
+        </div>
+      </>
+    ) : undefined;
 
   return (
     <AppShell
@@ -118,14 +210,15 @@ export default function App() {
       navExpanded={navExpanded}
       crumbParent={crumbParent}
       crumbCurrent={crumbCurrent}
+      headerCenter={lessonHeaderTrack}
       profile={bootstrap.profile}
       onToggleNav={() => setNavExpanded((prev) => !prev)}
-      onSelectSection={setActiveSection}
+      onSelectSection={handleSelectSection}
     >
       {activeSection === 'home' && (
         <HomeView
           bootstrap={bootstrap}
-          onNavigate={setActiveSection}
+          onNavigate={handleSelectSection}
           onOpenCourse={handleOpenCourse}
         />
       )}
@@ -135,6 +228,7 @@ export default function App() {
           initialCourseId={selectedCourseId}
           onActiveCourseChange={setActiveCourseTitle}
           onOpenStudio={handleOpenStudio}
+          onLaunchLesson={(lid, mode) => void handleLaunchLesson(lid, mode)}
           onDataMutated={() => void refreshBootstrap()}
         />
       )}
@@ -144,8 +238,21 @@ export default function App() {
           courseId={selectedCourseId}
           initialLessonId={studioLessonId}
           settings={bootstrap.settings}
-          onBackToCourse={() => setActiveSection('courses')}
+          onBackToCourse={() => handleSelectSection('courses')}
+          onLaunchLesson={(lid, mode) => void handleLaunchLesson(lid, mode)}
           onDataMutated={() => void refreshBootstrap()}
+        />
+      )}
+
+      {activeSection === 'lesson' && activeSession && (
+        <LessonRunnerView
+          session={activeSession}
+          profile={bootstrap.profile}
+          settings={bootstrap.settings}
+          onSessionUpdate={setActiveSession}
+          onBootstrapChange={setBootstrap}
+          onRefreshBootstrap={refreshBootstrap}
+          onExitLesson={() => handleSelectSection('courses')}
         />
       )}
 
@@ -160,7 +267,7 @@ export default function App() {
             'Due-concept queue grouped by course and topic',
             'Active recall arena with border-only Chess ratings, spoiler protection, and stepped timers',
           ]}
-          onReturnHome={setActiveSection}
+          onReturnHome={handleSelectSection}
         />
       )}
 
@@ -175,7 +282,7 @@ export default function App() {
             'Unlockable Mentor agents: Coach Vera, GM Magnus-Bot, Socrates Jr., Dr. Spark, Chief Examiner Sterling',
             'Weighted Common/Rare/Epic/Legendary chest loot with Activate Now vs Save to Inventory',
           ]}
-          onReturnHome={setActiveSection}
+          onReturnHome={handleSelectSection}
         />
       )}
 
@@ -190,7 +297,7 @@ export default function App() {
             'Chess.com rating distribution and mastery progression telemetry',
             'Level milestone chest track every 5 levels',
           ]}
-          onReturnHome={setActiveSection}
+          onReturnHome={handleSelectSection}
         />
       )}
 

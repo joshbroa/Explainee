@@ -1,6 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
+import { openUrl } from '@tauri-apps/plugin-opener';
 import {
+  ActiveTeachSnapshot,
   AssetKind,
   BootstrapState,
   CliToolStatus,
@@ -20,9 +22,15 @@ import {
   ImportArchiveResult,
   KeySlotStatus,
   LessonRecord,
+  LessonSessionView,
+  LessonStep,
   LocalModelDiscovery,
   McpServerStatus,
   ProviderHealth,
+  QuestionBankItem,
+  RatingEvaluation,
+  RedactedCriterion,
+  SessionMessageDto,
   SynthesizeTtsResult,
   TopicRecord,
   TranscribeSttResult,
@@ -97,8 +105,8 @@ function defaultBrowserStore(): BrowserStore {
         aiProviderId: 'mock_demo',
         aiConfigJson: '{}',
         mcpEnabled: true,
-        ttsProvider: 'web_speech',
-        ttsVoiceId: 'default',
+        ttsProvider: 'builtin_kokoro',
+        ttsVoiceId: 'af_bella',
         ttsSpeed: 1.0,
         sttProvider: 'web_speech',
         sfxMuted: false,
@@ -1145,3 +1153,528 @@ function triggerBrowserDownload(content: string, filename: string): void {
   anchor.remove();
   URL.revokeObjectURL(url);
 }
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await openUrl(url);
+    return;
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+// ============================================================================
+// MILESTONE 4 — INTERLEAVED LESSON ENGINE & DUAL-AGENT TEACHING ARENA
+// ============================================================================
+
+interface BrowserSessionState {
+  sessionId: string;
+  lessonId: string;
+  steps: LessonStep[];
+  currentStepIndex: number;
+  status: string;
+  totalGemsEarned: number;
+  totalXpEarned: number;
+  conceptsProgress: Record<
+    string,
+    {
+      firstAttemptDone: boolean;
+      firstAttemptMarks: number;
+      totalMarks: number;
+      clearedIndices: number[];
+      mastered: boolean;
+    }
+  >;
+  messages: SessionMessageDto[];
+}
+
+const BROWSER_SESSIONS_KEY = 'explainee_browser_sessions_v1';
+
+function readBrowserSessions(): Record<string, BrowserSessionState> {
+  try {
+    const raw = window.localStorage.getItem(BROWSER_SESSIONS_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, BrowserSessionState>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeBrowserSessions(map: Record<string, BrowserSessionState>): void {
+  try {
+    window.localStorage.setItem(BROWSER_SESSIONS_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
+function buildBrowserInterleavedPlan(concepts: ConceptRecord[]): LessonStep[] {
+  const n = concepts.length;
+  if (n === 0) return [];
+  const make = (mode: 'learn' | 'teach', idx: number): LessonStep => {
+    const c = concepts[idx];
+    const num = idx + 1;
+    return {
+      id: `${mode}-${num}-${c.id}`,
+      mode,
+      conceptId: c.id,
+      conceptIndex: num,
+      shortLabel: mode === 'learn' ? `C${num}` : `T${num}`,
+      fullLabel: `${mode === 'learn' ? 'Learn' : 'Teach'} C${num}: ${c.title}`,
+    };
+  };
+  if (n === 1) return [make('learn', 0), make('teach', 0)];
+  const plan: LessonStep[] = [make('learn', 0)];
+  for (let i = 1; i < n; i++) {
+    plan.push(make('learn', i));
+    plan.push(make('teach', i - 1));
+  }
+  plan.push(make('teach', n - 1));
+  return plan;
+}
+
+function parseBrowserQuestion(c: ConceptRecord): QuestionBankItem {
+  try {
+    const arr = JSON.parse(c.questionBankJson) as QuestionBankItem[];
+    if (Array.isArray(arr) && arr[0]?.prompt && arr[0]?.criteria?.length) {
+      return arr[0];
+    }
+  } catch {
+    // fallback
+  }
+  return {
+    prompt: `Explain '${c.title}' clearly in your own words. What is the key mechanism and what exact condition must hold?`,
+    marks: 3,
+    sourceLabel: 'Concept Mastery Check',
+    criteria: [
+      `Accurately defines the core mechanism of ${c.title}`,
+      'Explains the causal relationship clearly without vague phrasing',
+      'States the exact physical or logical condition required',
+    ],
+  };
+}
+
+function redactBrowserCriteria(criteria: string[], cleared: number[]): RedactedCriterion[] {
+  const set = new Set(cleared);
+  return criteria.map((text, index) =>
+    set.has(index)
+      ? { index, cleared: true, obscured: false, text }
+      : {
+          index,
+          cleared: false,
+          obscured: true,
+          text: `Unexplained criterion ${index + 1} — explain independently to unlock`,
+        },
+  );
+}
+
+function ensureBrowserTeachSeeded(s: BrowserSessionState, concept: ConceptRecord): void {
+  const q = parseBrowserQuestion(concept);
+  const totalMarks = Math.max(1, q.marks, q.criteria.length);
+  if (!s.conceptsProgress[concept.id]) {
+    s.conceptsProgress[concept.id] = {
+      firstAttemptDone: false,
+      firstAttemptMarks: 0,
+      totalMarks,
+      clearedIndices: [],
+      mastered: false,
+    };
+  }
+  if (!s.messages.some((m) => m.conceptId === concept.id && m.channel === 'student')) {
+    s.messages.push({
+      id: makeUuid(),
+      sessionId: s.sessionId,
+      conceptId: concept.id,
+      channel: 'student',
+      senderRole: 'student',
+      content: q.prompt,
+      hasWhiteboard: false,
+      chessRating: null,
+      marksAwarded: null,
+      marksTotal: totalMarks,
+      marksLabel: `${totalMarks} marks`,
+      sourceLabel: q.sourceLabel ?? null,
+      evaluation: null,
+      gemsAwarded: 0,
+      createdAt: new Date().toISOString(),
+    });
+  }
+  if (!s.messages.some((m) => m.conceptId === concept.id && m.channel === 'mentor')) {
+    s.messages.push({
+      id: makeUuid(),
+      sessionId: s.sessionId,
+      conceptId: concept.id,
+      channel: 'mentor',
+      senderRole: 'mentor',
+      content: `Ready to teach '${concept.title}'? Explain the core mechanism clearly in your own words. Message or speak to me anytime for spoiler-free Socratic guidance.`,
+      hasWhiteboard: false,
+      chessRating: null,
+      marksAwarded: null,
+      marksTotal: null,
+      marksLabel: null,
+      sourceLabel: null,
+      evaluation: null,
+      gemsAwarded: 0,
+      createdAt: new Date().toISOString(),
+    });
+  }
+}
+
+function toBrowserSessionView(s: BrowserSessionState): LessonSessionView {
+  const store = readBrowserStore();
+  const lesson = store.lessons.find((l) => l.id === s.lessonId);
+  if (!lesson) throw new Error('Lesson not found');
+  const concepts = store.concepts
+    .filter((c) => c.lessonId === s.lessonId)
+    .sort((a, b) => a.sortOrder - b.sortOrder);
+  const activeStep = s.steps[Math.min(s.currentStepIndex, s.steps.length - 1)];
+  let teachSnapshot: ActiveTeachSnapshot | null = null;
+  if (activeStep?.mode === 'teach') {
+    const concept = concepts.find((c) => c.id === activeStep.conceptId);
+    if (concept) {
+      const q = parseBrowserQuestion(concept);
+      const prog = s.conceptsProgress[concept.id] ?? {
+        firstAttemptDone: false,
+        firstAttemptMarks: 0,
+        totalMarks: Math.max(1, q.marks, q.criteria.length),
+        clearedIndices: [],
+        mastered: false,
+      };
+      teachSnapshot = {
+        conceptId: concept.id,
+        conceptTitle: concept.title,
+        teachingGoal:
+          concept.teachingGoal ||
+          `Explain the core mechanism behind '${concept.title}' concisely in your own words.`,
+        marksAwarded: prog.firstAttemptMarks,
+        marksTotal: prog.totalMarks,
+        firstAttemptDone: prog.firstAttemptDone,
+        mastered: prog.mastered,
+        criteria: redactBrowserCriteria(q.criteria, prog.clearedIndices),
+      };
+    }
+  }
+  return {
+    sessionId: s.sessionId,
+    lesson,
+    concepts,
+    steps: s.steps,
+    currentStepIndex: s.currentStepIndex,
+    status: s.status,
+    messages: activeStep
+      ? s.messages.filter((m) => m.conceptId === activeStep.conceptId)
+      : s.messages,
+    teachSnapshot,
+    totalGemsEarned: s.totalGemsEarned,
+    totalXpEarned: s.totalXpEarned,
+  };
+}
+
+export async function startOrResumeLessonSession(
+  lessonId: string,
+  preferredMode?: 'learn' | 'teach',
+): Promise<LessonSessionView> {
+  if (isTauriRuntime()) {
+    return invoke<LessonSessionView>('start_or_resume_lesson_session', {
+      lessonId,
+      preferredMode: preferredMode ?? null,
+    });
+  }
+
+  const store = readBrowserStore();
+  const concepts = store.concepts
+    .filter((c) => c.lessonId === lessonId)
+    .sort((a, b) => a.sortOrder - b.sortOrder);
+  if (concepts.length === 0) {
+    throw new Error('This lesson has no concepts yet. Add concepts in Lesson Studio first.');
+  }
+
+  const sessions = readBrowserSessions();
+  let session = Object.values(sessions).find(
+    (s) => s.lessonId === lessonId && s.status === 'active',
+  );
+  if (!session) {
+    const steps = buildBrowserInterleavedPlan(concepts);
+    const startIdx =
+      preferredMode === 'teach'
+        ? Math.max(0, steps.findIndex((st) => st.mode === 'teach'))
+        : 0;
+    session = {
+      sessionId: makeUuid(),
+      lessonId,
+      steps,
+      currentStepIndex: startIdx,
+      status: 'active',
+      totalGemsEarned: 0,
+      totalXpEarned: 0,
+      conceptsProgress: {},
+      messages: [],
+    };
+  } else if (preferredMode) {
+    const idx = session.steps.findIndex((st) => st.mode === preferredMode);
+    if (idx >= 0 && session.steps[session.currentStepIndex]?.mode !== preferredMode) {
+      session.currentStepIndex = idx;
+    }
+  }
+
+  const activeStep = session.steps[session.currentStepIndex];
+  if (activeStep?.mode === 'teach') {
+    const c = concepts.find((item) => item.id === activeStep.conceptId);
+    if (c) ensureBrowserTeachSeeded(session, c);
+  }
+  sessions[session.sessionId] = session;
+  writeBrowserSessions(sessions);
+  return toBrowserSessionView(session);
+}
+
+export async function advanceLessonStep(
+  sessionId: string,
+  targetStepIndex?: number,
+): Promise<LessonSessionView> {
+  if (isTauriRuntime()) {
+    return invoke<LessonSessionView>('advance_lesson_step', {
+      sessionId,
+      targetStepIndex: targetStepIndex ?? null,
+    });
+  }
+
+  const sessions = readBrowserSessions();
+  const session = sessions[sessionId];
+  if (!session) throw new Error('Session not found');
+  const store = readBrowserStore();
+  const concepts = store.concepts.filter((c) => c.lessonId === session.lessonId);
+
+  if (targetStepIndex !== undefined) {
+    session.currentStepIndex = Math.max(
+      0,
+      Math.min(session.steps.length - 1, targetStepIndex),
+    );
+  } else if (session.currentStepIndex + 1 >= session.steps.length) {
+    session.status = 'completed';
+    session.totalXpEarned += 60;
+    store.bootstrap.profile.xp += 60;
+    const lesson = store.lessons.find((l) => l.id === session.lessonId);
+    if (lesson) lesson.status = 'completed';
+    writeBrowserStore(store);
+  } else {
+    session.currentStepIndex += 1;
+  }
+
+  const activeStep = session.steps[session.currentStepIndex];
+  if (activeStep?.mode === 'teach') {
+    const c = concepts.find((item) => item.id === activeStep.conceptId);
+    if (c) ensureBrowserTeachSeeded(session, c);
+  }
+  sessions[sessionId] = session;
+  writeBrowserSessions(sessions);
+  return toBrowserSessionView(session);
+}
+
+export async function submitTeachingReply(input: {
+  sessionId: string;
+  conceptId: string;
+  userText: string;
+  whiteboardPngBase64?: string | null;
+  timerGemsAvailable: number;
+}): Promise<LessonSessionView> {
+  if (isTauriRuntime()) {
+    return invoke<LessonSessionView>('submit_teaching_reply', {
+      input: {
+        sessionId: input.sessionId,
+        conceptId: input.conceptId,
+        userText: input.userText,
+        whiteboardPngBase64: input.whiteboardPngBase64 ?? null,
+        timerGemsAvailable: input.timerGemsAvailable,
+      },
+    });
+  }
+
+  const sessions = readBrowserSessions();
+  const session = sessions[input.sessionId];
+  if (!session) throw new Error('Session not found');
+  const store = readBrowserStore();
+  const concept = store.concepts.find((c) => c.id === input.conceptId);
+  if (!concept) throw new Error('Concept not found');
+  const q = parseBrowserQuestion(concept);
+  ensureBrowserTeachSeeded(session, concept);
+
+  const prog = session.conceptsProgress[concept.id];
+  const isFirst = !prog.firstAttemptDone;
+  const words = input.userText.trim().split(/\s+/).filter(Boolean);
+  const lower = input.userText.toLowerCase();
+
+  const newlyCleared: number[] = [];
+  q.criteria.forEach((crit, idx) => {
+    if (prog.clearedIndices.includes(idx)) return;
+    const kws = crit
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 4);
+    const hits = kws.filter((kw) => lower.includes(kw)).length;
+    if (hits >= 1 || (words.length >= 16 && idx === prog.clearedIndices.length)) {
+      newlyCleared.push(idx);
+    }
+  });
+  if (newlyCleared.length === 0 && words.length >= 8) {
+    const nextIdx = q.criteria.findIndex((_, i) => !prog.clearedIndices.includes(i));
+    if (nextIdx >= 0) newlyCleared.push(nextIdx);
+  }
+
+  prog.clearedIndices = Array.from(new Set([...prog.clearedIndices, ...newlyCleared])).sort(
+    (a, b) => a - b,
+  );
+  if (isFirst) {
+    prog.firstAttemptDone = true;
+    prog.firstAttemptMarks = Math.min(prog.totalMarks, prog.clearedIndices.length);
+  }
+  if (prog.clearedIndices.length >= q.criteria.length) {
+    prog.mastered = true;
+  }
+
+  const concise = words.length >= 8 && words.length <= 55;
+  const ratio = prog.firstAttemptMarks / Math.max(1, prog.totalMarks);
+  const ratingId = isFirst
+    ? prog.firstAttemptMarks >= prog.totalMarks
+      ? concise
+        ? 'brilliant'
+        : 'best'
+      : ratio >= 0.75
+        ? 'excellent'
+        : ratio >= 0.5
+          ? 'good'
+          : prog.firstAttemptMarks > 0
+            ? 'inaccuracy'
+            : 'mistake'
+    : newlyCleared.length >= 2
+      ? 'great'
+      : newlyCleared.length === 1
+        ? 'good'
+        : 'inaccuracy';
+
+  const remaining = Math.max(0, q.criteria.length - prog.clearedIndices.length);
+  const gemsAwarded =
+    isFirst || newlyCleared.length > 0 ? Math.max(0, input.timerGemsAvailable) : 0;
+  session.totalGemsEarned += gemsAwarded;
+  session.totalXpEarned += prog.mastered ? 25 : 10;
+  store.bootstrap.profile.gems += gemsAwarded;
+  store.bootstrap.profile.xp += prog.mastered ? 25 : 10;
+  writeBrowserStore(store);
+
+  const evaluation: RatingEvaluation = {
+    ratingId,
+    marksAwarded: prog.firstAttemptMarks,
+    marksTotal: prog.totalMarks,
+    isFirstAttempt: isFirst,
+    concise: concise && prog.firstAttemptMarks >= prog.totalMarks && isFirst,
+    rationale:
+      remaining === 0
+        ? 'All mark-scheme criteria explained clearly.'
+        : `${remaining} remaining ${remaining === 1 ? 'criterion stays' : 'criteria stay'} hidden below until you explain them independently.`,
+    criteria: redactBrowserCriteria(q.criteria, prog.clearedIndices),
+  };
+
+  session.messages.push({
+    id: makeUuid(),
+    sessionId: session.sessionId,
+    conceptId: concept.id,
+    channel: 'student',
+    senderRole: 'user',
+    content: input.userText.trim(),
+    hasWhiteboard: Boolean(input.whiteboardPngBase64),
+    chessRating: ratingId,
+    marksAwarded: prog.firstAttemptMarks,
+    marksTotal: prog.totalMarks,
+    marksLabel: null,
+    sourceLabel: null,
+    evaluation,
+    gemsAwarded,
+    createdAt: new Date().toISOString(),
+  });
+
+  session.messages.push({
+    id: makeUuid(),
+    sessionId: session.sessionId,
+    conceptId: concept.id,
+    channel: 'student',
+    senderRole: 'student',
+    content:
+      remaining === 0
+        ? 'That clicks completely! Every part of the explanation fits together cleanly — ready to advance whenever you are.'
+        : `That makes sense so far! I'm still missing ${remaining} key ${remaining === 1 ? 'piece' : 'pieces'} — what exact condition or causal link completes it?`,
+    hasWhiteboard: false,
+    chessRating: null,
+    marksAwarded: null,
+    marksTotal: null,
+    marksLabel: null,
+    sourceLabel: null,
+    evaluation: null,
+    gemsAwarded: 0,
+    createdAt: new Date().toISOString(),
+  });
+
+  sessions[session.sessionId] = session;
+  writeBrowserSessions(sessions);
+  return toBrowserSessionView(session);
+}
+
+export async function sendMentorMessage(input: {
+  sessionId: string;
+  conceptId: string;
+  userText: string;
+  whiteboardPngBase64?: string | null;
+}): Promise<LessonSessionView> {
+  if (isTauriRuntime()) {
+    return invoke<LessonSessionView>('send_mentor_message', {
+      input: {
+        sessionId: input.sessionId,
+        conceptId: input.conceptId,
+        userText: input.userText,
+        whiteboardPngBase64: input.whiteboardPngBase64 ?? null,
+      },
+    });
+  }
+
+  const sessions = readBrowserSessions();
+  const session = sessions[input.sessionId];
+  if (!session) throw new Error('Session not found');
+
+  session.messages.push({
+    id: makeUuid(),
+    sessionId: session.sessionId,
+    conceptId: input.conceptId,
+    channel: 'mentor',
+    senderRole: 'user',
+    content: input.userText.trim(),
+    hasWhiteboard: Boolean(input.whiteboardPngBase64),
+    chessRating: null,
+    marksAwarded: null,
+    marksTotal: null,
+    marksLabel: null,
+    sourceLabel: null,
+    evaluation: null,
+    gemsAwarded: 0,
+    createdAt: new Date().toISOString(),
+  });
+
+  session.messages.push({
+    id: makeUuid(),
+    sessionId: session.sessionId,
+    conceptId: input.conceptId,
+    channel: 'mentor',
+    senderRole: 'mentor',
+    content:
+      'Good question. Try sketching the interacting parts on the whiteboard and trace what changes first — then state that exact condition in one clear sentence.',
+    hasWhiteboard: false,
+    chessRating: null,
+    marksAwarded: null,
+    marksTotal: null,
+    marksLabel: null,
+    sourceLabel: null,
+    evaluation: null,
+    gemsAwarded: 0,
+    createdAt: new Date().toISOString(),
+  });
+
+  sessions[session.sessionId] = session;
+  writeBrowserSessions(sessions);
+  return toBrowserSessionView(session);
+}
+

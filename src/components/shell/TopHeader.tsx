@@ -1,3 +1,4 @@
+import { ReactNode } from 'react';
 import { ChevronRight, Flame, Gem, Zap } from 'lucide-react';
 import { sfx } from '../../audio/sfx';
 import { NORDIC } from '../../theme/nordic';
@@ -7,6 +8,7 @@ import { UserProfileAvatar } from '../avatar/UserProfileAvatar';
 interface TopHeaderProps {
   crumbParent: string;
   crumbCurrent: string;
+  headerCenter?: ReactNode;
   profile: UserProfile;
   onNavigate: (section: NavSectionId) => void;
 }
@@ -24,6 +26,7 @@ function formatBoostRemaining(expiresAt: string | null): string | null {
 export function TopHeader({
   crumbParent,
   crumbCurrent,
+  headerCenter,
   profile,
   onNavigate,
 }: TopHeaderProps) {
@@ -39,13 +42,14 @@ export function TopHeader({
     <header
       className={`h-12 px-4 flex items-center justify-between gap-4 shrink-0 ${NORDIC.headerBar}`}
     >
-      {/* Left: Contextual breadcrumbs */}
+      {/* Left: Contextual breadcrumbs + optional interleaved lesson step track */}
       <div className="flex items-center gap-3.5 min-w-0">
         <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-[13px] min-w-0">
           <span className="text-[#64748B] truncate">{crumbParent}</span>
           <ChevronRight className="w-3.5 h-3.5 text-[#94A3B8] shrink-0" />
           <span className="font-semibold text-[#0F172A] truncate">{crumbCurrent}</span>
         </nav>
+        {headerCenter}
       </div>
 
       {/* Right: Quiet unboxed gamification stats + 30px 2D vector avatar */}

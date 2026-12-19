@@ -39,6 +39,7 @@ interface LessonStudioViewProps {
   initialLessonId: string | null;
   settings: AppSettings;
   onBackToCourse: () => void;
+  onLaunchLesson: (lessonId: string, mode: 'learn' | 'teach') => void;
   onDataMutated: () => void;
 }
 
@@ -84,6 +85,7 @@ export function LessonStudioView({
   initialLessonId,
   settings,
   onBackToCourse,
+  onLaunchLesson,
   onDataMutated,
 }: LessonStudioViewProps) {
   const [studioMode, setStudioMode] = useState<'ai' | 'manual'>(
@@ -396,6 +398,32 @@ export function LessonStudioView({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {activeLesson && concepts.length > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  stopSpeaking();
+                  sfx.play('nav_switch');
+                  onLaunchLesson(activeLesson.id, 'learn');
+                }}
+                className={`h-7 px-2.5 text-[12px] font-medium cursor-pointer ${NORDIC.ghostBtn}`}
+              >
+                Preview Slides
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  stopSpeaking();
+                  sfx.play('nav_switch');
+                  onLaunchLesson(activeLesson.id, 'teach');
+                }}
+                className={`h-7 px-3 text-[12px] font-semibold cursor-pointer ${NORDIC.secondaryBtn}`}
+              >
+                Start Teaching
+              </button>
+            </>
+          )}
           {activeLesson && (
             <button
               type="button"
