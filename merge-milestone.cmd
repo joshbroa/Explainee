@@ -50,15 +50,25 @@ if errorlevel 1 (
     exit /b 1
 )
 
-:: 4. Prompt for optional milestone summary message
-for /f %%t in ('powershell -NoProfile -Command "Get-Date -Format yyyy-MM-dd_HH-mm"') do set "DEFAULT_TS=%%t"
-set "DEFAULT_MSG=Milestone release (%DEFAULT_TS%)"
-echo Enter a milestone summary message (press Enter for default):
-echo   Default: %DEFAULT_MSG%
-set /p "MILESTONE_MSG=> "
-if "%MILESTONE_MSG%"=="" set "MILESTONE_MSG=%DEFAULT_MSG%"
+:: 4. Load the prepared milestone commit message automatically (no user typing needed)
+set "MILESTONE_MSG="
+if exist ".milestone-message" (
+    for /f "usebackq delims=" %%m in (".milestone-message") do (
+        if not defined MILESTONE_MSG set "MILESTONE_MSG=%%m"
+    )
+)
+if not defined MILESTONE_MSG (
+    for /f "delims=" %%s in ('git log -1 --pretty^=%%s gemini-dev') do set "MILESTONE_MSG=%%s"
+)
+if not defined MILESTONE_MSG (
+    for /f %%t in ('powershell -NoProfile -Command "Get-Date -Format yyyy-MM-dd_HH-mm"') do set "DEFAULT_TS=%%t"
+    set "MILESTONE_MSG=Milestone release (!DEFAULT_TS!)"
+)
 
+echo Prepared milestone commit message:
+echo   !MILESTONE_MSG!
 echo.
+
 echo [1/6] Fetching origin...
 git fetch origin
 if errorlevel 1 (
@@ -128,7 +138,7 @@ if errorlevel 1 (
 
 echo.
 echo [4/6] Merging gemini-dev into main (--no-ff)...
-git merge --no-ff gemini-dev -m "%MILESTONE_MSG%"
+git merge --no-ff gemini-dev -m "!MILESTONE_MSG!"
 if errorlevel 1 (
     echo.
     echo ====================================================================
@@ -168,7 +178,7 @@ echo or press Enter to skip tagging:
 set "VERSION_TAG="
 set /p "VERSION_TAG=> "
 if not "%VERSION_TAG%"=="" (
-    git tag -a "%VERSION_TAG%" -m "%MILESTONE_MSG%"
+    git tag -a "%VERSION_TAG%" -m "!MILESTONE_MSG!"
     if errorlevel 1 (
         echo [WARNING] Could not create tag "%VERSION_TAG%". Continuing...
     ) else (
@@ -191,7 +201,7 @@ if errorlevel 1 (
 echo.
 echo ====================================================================
 echo   SUCCESS: Merged gemini-dev into main and pushed to origin/main!
-echo   Milestone : %MILESTONE_MSG%
+echo   Milestone : !MILESTONE_MSG!
 if not "%VERSION_TAG%"=="" echo   Tag       : %VERSION_TAG%
 echo   Branch    : gemini-dev (ready for next milestone)
 echo ====================================================================
