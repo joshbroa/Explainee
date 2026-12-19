@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { BookOpen, Layers, ShoppingBag, User } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { Layers, ShoppingBag, User } from 'lucide-react';
 import { sfx } from './audio/sfx';
 import { AppShell } from './components/shell/AppShell';
 import { getBootstrapState, updateUserPreferences } from './lib/tauri';
@@ -8,6 +8,7 @@ import {
   NavSectionId,
   UpdatePreferencesInput,
 } from './types/domain';
+import { CoursesView } from './views/CoursesView';
 import { HomeView } from './views/HomeView';
 import { SectionStubView } from './views/SectionStubView';
 import { SettingsFoundationView } from './views/SettingsFoundationView';
@@ -17,7 +18,7 @@ const SECTION_META: Record<
   { crumbParent: string; crumbCurrent: string }
 > = {
   home: { crumbParent: 'Explainee', crumbCurrent: 'Home Dashboard' },
-  courses: { crumbParent: 'Library', crumbCurrent: 'Courses & Context Vault' },
+  courses: { crumbParent: 'Courses', crumbCurrent: 'Library & Context Vault' },
   consolidation: { crumbParent: 'Spaced Repetition', crumbCurrent: 'Consolidation Hub' },
   shop: { crumbParent: 'Rewards', crumbCurrent: 'Gem Shop & Agent Roster' },
   profile: { crumbParent: 'Learner', crumbCurrent: 'Character Creator & Stats' },
@@ -29,28 +30,27 @@ export default function App() {
   const [navExpanded, setNavExpanded] = useState(false);
   const [bootstrap, setBootstrap] = useState<BootstrapState | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
+  const [activeCourseTitle, setActiveCourseTitle] = useState<string | null>(null);
+
+  const refreshBootstrap = useCallback(async () => {
+    try {
+      const state = await getBootstrapState();
+      setBootstrap(state);
+      sfx.configure({
+        muted: state.settings.sfxMuted,
+        volumePercent: state.settings.sfxVolume,
+      });
+      document.documentElement.dataset.animationIntensity =
+        state.settings.animationIntensity;
+    } catch (err: unknown) {
+      setLoadError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
 
   useEffect(() => {
-    let mounted = true;
-    getBootstrapState()
-      .then((state) => {
-        if (!mounted) return;
-        setBootstrap(state);
-        sfx.configure({
-          muted: state.settings.sfxMuted,
-          volumePercent: state.settings.sfxVolume,
-        });
-        document.documentElement.dataset.animationIntensity =
-          state.settings.animationIntensity;
-      })
-      .catch((err: unknown) => {
-        if (!mounted) return;
-        setLoadError(err instanceof Error ? err.message : String(err));
-      });
-    return () => {
-      mounted = false;
-    };
-  }, []);
+    void refreshBootstrap();
+  }, [refreshBootstrap]);
 
   const handleUpdatePreferences = async (input: UpdatePreferencesInput) => {
     const updated = await updateUserPreferences(input);
@@ -61,6 +61,11 @@ export default function App() {
     });
     document.documentElement.dataset.animationIntensity =
       updated.settings.animationIntensity;
+  };
+
+  const handleOpenCourse = (courseId: string | null) => {
+    setSelectedCourseId(courseId);
+    setActiveSection('courses');
   };
 
   if (loadError) {
@@ -88,34 +93,35 @@ export default function App() {
     );
   }
 
-  const meta = SECTION_META[activeSection];
+  const baseMeta = SECTION_META[activeSection];
+  const crumbCurrent =
+    activeSection === 'courses' && activeCourseTitle
+      ? activeCourseTitle
+      : baseMeta.crumbCurrent;
 
   return (
     <AppShell
       activeSection={activeSection}
       navExpanded={navExpanded}
-      crumbParent={meta.crumbParent}
-      crumbCurrent={meta.crumbCurrent}
+      crumbParent={baseMeta.crumbParent}
+      crumbCurrent={crumbCurrent}
       profile={bootstrap.profile}
       onToggleNav={() => setNavExpanded((prev) => !prev)}
       onSelectSection={setActiveSection}
     >
       {activeSection === 'home' && (
-        <HomeView bootstrap={bootstrap} onNavigate={setActiveSection} />
+        <HomeView
+          bootstrap={bootstrap}
+          onNavigate={setActiveSection}
+          onOpenCourse={handleOpenCourse}
+        />
       )}
 
       {activeSection === 'courses' && (
-        <SectionStubView
-          title="Courses & Context Vault"
-          milestoneLabel="Milestone 2"
-          icon={BookOpen}
-          summary="Manage Courses, optional Topics, ordered Lessons with estimated completion times, PDF/slide/image Context Vault uploads, and portable .explainee archive import/export."
-          bullets={[
-            'Course -> optional Topic -> ordered Lesson -> Concept CRUD backed by SQLite',
-            'PDF, PPTX, DOCX, Markdown, and slide image Context Vault ingestion',
-            'Portable .explainee ZIP export & import for whole courses or individual lessons',
-          ]}
-          onReturnHome={setActiveSection}
+        <CoursesView
+          initialCourseId={selectedCourseId}
+          onActiveCourseChange={setActiveCourseTitle}
+          onDataMutated={() => void refreshBootstrap()}
         />
       )}
 
