@@ -78,6 +78,19 @@ pub struct UpdatePreferencesInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UpdateAiVoiceSettingsInput {
+    pub ai_tier: Option<String>,
+    pub ai_provider_id: Option<String>,
+    pub ai_config_json: Option<String>,
+    pub mcp_enabled: Option<bool>,
+    pub tts_provider: Option<String>,
+    pub tts_voice_id: Option<String>,
+    pub tts_speed: Option<f64>,
+    pub stt_provider: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkspaceCounts {
     pub courses_count: i64,
     pub lessons_count: i64,

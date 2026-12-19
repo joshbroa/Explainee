@@ -3,6 +3,7 @@ import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialo
 import {
   AssetKind,
   BootstrapState,
+  CliToolStatus,
   ConceptRecord,
   ContextAssetPreview,
   ContextAssetRecord,
@@ -14,9 +15,18 @@ import {
   CreateLessonInput,
   CreateTopicInput,
   DEFAULT_AVATAR_CONFIG,
+  GeneratedLessonResult,
+  GenerateLessonInput,
   ImportArchiveResult,
+  KeySlotStatus,
   LessonRecord,
+  LocalModelDiscovery,
+  McpServerStatus,
+  ProviderHealth,
+  SynthesizeTtsResult,
   TopicRecord,
+  TranscribeSttResult,
+  UpdateAiVoiceSettingsInput,
   UpdateConceptInput,
   UpdateCourseInput,
   UpdateLessonInput,
@@ -53,6 +63,7 @@ interface BrowserStore {
   lessons: LessonRecord[];
   concepts: ConceptRecord[];
   assets: BrowserAssetInternal[];
+  browserKeyringPreview?: Record<string, string>;
 }
 
 function makeUuid(): string {
@@ -108,6 +119,7 @@ function defaultBrowserStore(): BrowserStore {
     lessons: [],
     concepts: [],
     assets: [],
+    browserKeyringPreview: {},
   };
 }
 
@@ -232,6 +244,309 @@ export async function updateUserPreferences(
   }
   writeBrowserStore(store);
   return store.bootstrap;
+}
+
+export async function updateAiVoiceSettings(
+  input: UpdateAiVoiceSettingsInput,
+): Promise<BootstrapState> {
+  if (isTauriRuntime()) {
+    return invoke<BootstrapState>('update_ai_voice_settings', { input });
+  }
+  const store = readBrowserStore();
+  const s = store.bootstrap.settings;
+  if (input.aiTier !== undefined) s.aiTier = input.aiTier;
+  if (input.aiProviderId !== undefined) s.aiProviderId = input.aiProviderId;
+  if (input.aiConfigJson !== undefined) s.aiConfigJson = input.aiConfigJson;
+  if (input.mcpEnabled !== undefined) s.mcpEnabled = input.mcpEnabled;
+  if (input.ttsProvider !== undefined) s.ttsProvider = input.ttsProvider;
+  if (input.ttsVoiceId !== undefined) s.ttsVoiceId = input.ttsVoiceId;
+  if (input.ttsSpeed !== undefined) s.ttsSpeed = input.ttsSpeed;
+  if (input.sttProvider !== undefined) s.sttProvider = input.sttProvider;
+  writeBrowserStore(store);
+  return store.bootstrap;
+}
+
+// ============================================================================
+// AI PROVIDERS, OS KEYRING, LOCAL DISCOVERY, MCP & AUTONOMOUS LESSON BUILDER
+// ============================================================================
+
+export async function detectCliProviders(): Promise<CliToolStatus[]> {
+  if (isTauriRuntime()) {
+    return invoke<CliToolStatus[]>('detect_cli_providers');
+  }
+  return [
+    {
+      id: 'claude_cli',
+      name: 'Claude Code CLI',
+      commandDisplay: 'claude -p --output-format json',
+      installed: false,
+      resolvedPath: null,
+      version: null,
+      installHint: 'npm install -g @anthropic-ai/claude-code && claude login',
+    },
+    {
+      id: 'codex_cli',
+      name: 'OpenAI Codex CLI',
+      commandDisplay: 'codex exec --json',
+      installed: false,
+      resolvedPath: null,
+      version: null,
+      installHint: 'npm install -g @openai/codex && codex login',
+    },
+    {
+      id: 'custom_cli',
+      name: 'Custom CLI Bridge',
+      commandDisplay: 'Not configured',
+      installed: false,
+      resolvedPath: null,
+      version: null,
+      installHint: 'Configure executable path + {prompt_file} argument template',
+    },
+  ];
+}
+
+export async function testAiProviderConnection(
+  providerId?: string,
+): Promise<ProviderHealth> {
+  if (isTauriRuntime()) {
+    return invoke<ProviderHealth>('test_ai_provider_connection', { providerId });
+  }
+  const id = providerId ?? 'mock_demo';
+  return {
+    ok: id === 'mock_demo',
+    providerId: id,
+    latencyMs: 2,
+    summary: id === 'mock_demo' ? 'Ready (Offline Demo)' : 'Native Tauri runtime required for CLI/Keyring',
+    detail:
+      id === 'mock_demo'
+        ? 'Offline Demo Provider active in browser preview.'
+        : 'Launch via npm run tauri dev to execute subprocess CLI bridges and local sockets.',
+  };
+}
+
+export async function discoverLocalRuntimeModels(
+  baseUrl: string,
+): Promise<LocalModelDiscovery> {
+  if (isTauriRuntime()) {
+    return invoke<LocalModelDiscovery>('discover_local_runtime_models', { baseUrl });
+  }
+  return {
+    reachable: false,
+    baseUrl,
+    models: [],
+    error: 'Run the native Tauri desktop app to probe local Ollama / LM Studio ports.',
+  };
+}
+
+const KEY_SLOTS = [
+  'openai',
+  'anthropic',
+  'gemini',
+  'openrouter',
+  'custom_openai',
+  'tts_openai',
+  'stt_openai',
+];
+
+function browserKeyStatuses(store: BrowserStore): KeySlotStatus[] {
+  const map = store.browserKeyringPreview ?? {};
+  return KEY_SLOTS.map((slot) => {
+    const val = map[slot];
+    return {
+      slot,
+      configured: Boolean(val),
+      maskedPreview: val ? `${val.slice(0, 4)}••••••••${val.slice(-3)}` : null,
+    };
+  });
+}
+
+export async function listApiKeyStatuses(): Promise<KeySlotStatus[]> {
+  if (isTauriRuntime()) {
+    return invoke<KeySlotStatus[]>('list_api_key_statuses');
+  }
+  return browserKeyStatuses(readBrowserStore());
+}
+
+export async function saveApiKeySecret(
+  slot: string,
+  secret: string,
+): Promise<KeySlotStatus[]> {
+  if (isTauriRuntime()) {
+    return invoke<KeySlotStatus[]>('save_api_key_secret', { slot, secret });
+  }
+  const store = readBrowserStore();
+  store.browserKeyringPreview = store.browserKeyringPreview ?? {};
+  if (secret.trim()) {
+    store.browserKeyringPreview[slot] = secret.trim();
+  } else {
+    delete store.browserKeyringPreview[slot];
+  }
+  writeBrowserStore(store);
+  return browserKeyStatuses(store);
+}
+
+export async function removeApiKeySecret(slot: string): Promise<KeySlotStatus[]> {
+  if (isTauriRuntime()) {
+    return invoke<KeySlotStatus[]>('remove_api_key_secret', { slot });
+  }
+  const store = readBrowserStore();
+  if (store.browserKeyringPreview) {
+    delete store.browserKeyringPreview[slot];
+  }
+  writeBrowserStore(store);
+  return browserKeyStatuses(store);
+}
+
+export async function getMcpServerStatus(): Promise<McpServerStatus> {
+  if (isTauriRuntime()) {
+    return invoke<McpServerStatus>('get_mcp_server_status');
+  }
+  const store = readBrowserStore();
+  return {
+    running: store.bootstrap.settings.mcpEnabled,
+    endpointUrl: store.bootstrap.settings.mcpEnabled
+      ? 'http://127.0.0.1:4190/mcp (preview)'
+      : null,
+    tools: [
+      'list_course_context',
+      'read_context_excerpt',
+      'list_course_lessons',
+      'save_lesson_concepts',
+      'save_animated_slide_deck',
+      'save_agent_prompts',
+    ],
+  };
+}
+
+export async function toggleMcpServer(enabled: boolean): Promise<McpServerStatus> {
+  if (isTauriRuntime()) {
+    return invoke<McpServerStatus>('toggle_mcp_server', { enabled });
+  }
+  await updateAiVoiceSettings({ mcpEnabled: enabled });
+  return getMcpServerStatus();
+}
+
+export async function generateLessonAutonomously(
+  input: GenerateLessonInput,
+): Promise<GeneratedLessonResult> {
+  if (isTauriRuntime()) {
+    return invoke<GeneratedLessonResult>('generate_lesson_autonomously', { input });
+  }
+
+  // Browser preview demo generator mirroring the Rust MockDemoProvider
+  let lesson: LessonRecord;
+  if (input.lessonId) {
+    lesson = await updateLesson({
+      id: input.lessonId,
+      title: input.lessonTitle,
+      topicId: input.topicId ?? null,
+      status: 'ready',
+    });
+    const old = await listConcepts(lesson.id);
+    for (const c of old) await deleteConcept(c.id);
+  } else {
+    lesson = await createLesson({
+      courseId: input.courseId,
+      topicId: input.topicId ?? null,
+      title: input.lessonTitle,
+      description: input.customPrompt.slice(0, 140),
+      estimatedMinutes: (input.conceptCount ?? 3) * 6,
+    });
+    lesson = await updateLesson({ id: lesson.id, status: 'ready' });
+  }
+
+  const target = Math.max(1, Math.min(6, input.conceptCount ?? 3));
+  const titles = [
+    `Foundations of ${input.lessonTitle}`,
+    `Quantitative Conditions in ${input.lessonTitle}`,
+    `Exam Applications & Misconceptions`,
+    `Edge Cases & Synthesis`,
+    `Experimental Evidence`,
+    `Rapid Mark-Scheme Drills`,
+  ].slice(0, target);
+
+  const concepts: ConceptRecord[] = [];
+  for (let i = 0; i < titles.length; i++) {
+    const title = titles[i];
+    const c = await createConcept({
+      lessonId: lesson.id,
+      title,
+      teachingGoal:
+        'Explain the core mechanism concisely without jargon or relying on memorized formulas.',
+      slideDeckJson: JSON.stringify([
+        {
+          title: `${title} — Visual Breakdown`,
+          steps: [
+            'Identify the interacting variables and physical setup.',
+            'Trace the cause-and-effect chain step by step.',
+            'Verify the boundary case where the effect peaks or vanishes.',
+          ],
+          diagramCaption: `Interactive step diagram for ${title}`,
+          narrationScript: `Let's walk through ${title}. Focus on why each step follows directly from the physical geometry before looking at any equations.`,
+          references: [
+            {
+              kind: 'external_url',
+              label: 'OpenStax Reference Guide',
+              url: 'https://openstax.org/subjects/science',
+            },
+          ],
+        },
+      ]),
+      studentPromptContext: `Challenge vague statements about ${title} and ask why the observed effect occurs.`,
+      mentorPromptContext:
+        'Guide the learner Socratically without ever revealing mark-scheme equations or unexplained criteria.',
+      questionBankJson: JSON.stringify([
+        {
+          prompt: `Explain clearly why ${title.toLowerCase()} works and state the key condition required.`,
+          marks: 3,
+          sourceLabel: input.examCalibration || 'Practice Bank Q1',
+          criteria: [
+            'Identifies the interacting physical quantities',
+            'States the exact causal mechanism',
+            'Specifies the boundary condition accurately',
+          ],
+        },
+      ]),
+    });
+    concepts.push(c);
+  }
+
+  return {
+    lesson,
+    concepts,
+    providerId: 'mock_demo',
+    usedMcp: false,
+    summary: `Generated ${concepts.length} structured concepts for "${lesson.title}".`,
+    contextAssetsUsed: input.selectedAssetIds?.length ?? 0,
+  };
+}
+
+export async function synthesizeTtsAudio(input: {
+  text: string;
+  voiceId?: string;
+  speed?: number;
+  provider?: string;
+}): Promise<SynthesizeTtsResult> {
+  if (isTauriRuntime()) {
+    return invoke<SynthesizeTtsResult>('synthesize_tts_audio', { input });
+  }
+  return {
+    useWebSpeech: true,
+    audioBase64: null,
+    mimeType: 'audio/mpeg',
+    cachedRelativePath: null,
+  };
+}
+
+export async function transcribeSttAudio(input: {
+  audioBase64: string;
+  mimeType: string;
+  provider?: string;
+}): Promise<TranscribeSttResult> {
+  if (isTauriRuntime()) {
+    return invoke<TranscribeSttResult>('transcribe_stt_audio', { input });
+  }
+  throw new Error('Local Whisper STT requires the native Tauri desktop runtime.');
 }
 
 // ============================================================================
@@ -481,6 +796,14 @@ export async function updateConcept(input: UpdateConceptInput): Promise<ConceptR
   if (!concept) throw new Error('Concept not found');
   if (input.title !== undefined) concept.title = input.title.trim();
   if (input.teachingGoal !== undefined) concept.teachingGoal = input.teachingGoal.trim();
+  if (input.slideDeckJson !== undefined) concept.slideDeckJson = input.slideDeckJson;
+  if (input.studentPromptContext !== undefined) {
+    concept.studentPromptContext = input.studentPromptContext;
+  }
+  if (input.mentorPromptContext !== undefined) {
+    concept.mentorPromptContext = input.mentorPromptContext;
+  }
+  if (input.questionBankJson !== undefined) concept.questionBankJson = input.questionBankJson;
   concept.updatedAt = new Date().toISOString();
   writeBrowserStore(store);
   return concept;
@@ -642,7 +965,6 @@ export async function exportCourseWithDialog(
     return invoke<string>('export_course_archive', { courseId, destPath });
   }
 
-  // Browser preview fallback: download JSON manifest bundle
   const detail = await getCourseDetail(courseId);
   const concepts: ConceptRecord[] = [];
   for (const lesson of detail.lessons) {
@@ -735,7 +1057,6 @@ export async function importArchiveFromFile(
     });
   }
 
-  // Browser preview fallback parses JSON preview exports
   const parsed = JSON.parse(new TextDecoder().decode(buf)) as {
     exportKind?: string;
     course?: { title?: string; description?: string; accentColor?: string };

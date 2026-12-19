@@ -16,7 +16,8 @@ use crate::models::{
     ContextPageExcerpt, CourseDetail, CourseSummary, CreateConceptInput, CreateCourseInput,
     CreateLessonInput, CreateTopicInput, LessonRecord, ReorderLessonsInput, TopicRecord,
     UpdateConceptInput, UpdateContextAssetKindInput, UpdateCourseInput, UpdateLessonInput,
-    UpdatePreferencesInput, UpdateTopicInput, UserProfile, WorkspaceCounts,
+    UpdatePreferencesInput, UpdateTopicInput, UpdateAiVoiceSettingsInput, UserProfile,
+    WorkspaceCounts,
 };
 
 struct Migration {
@@ -223,6 +224,108 @@ impl Database {
             conn.execute(
                 "UPDATE app_settings SET animation_intensity = ?1, updated_at = ?2 WHERE id = 1",
                 params![intensity, now],
+            )?;
+        }
+
+        let profile = Self::query_profile(&conn)?;
+        let settings = Self::query_settings(&conn)?;
+        let counts = Self::query_counts(&conn)?;
+
+        Ok(BootstrapState {
+            profile,
+            settings,
+            counts,
+            db_path: self.path.to_string_lossy().into_owned(),
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+        })
+    }
+
+    pub fn update_ai_voice_settings(
+        &self,
+        input: UpdateAiVoiceSettingsInput,
+    ) -> AppResult<BootstrapState> {
+        let conn = self.lock_conn()?;
+        let now = Utc::now().to_rfc3339();
+
+        if let Some(tier) = input.ai_tier {
+            if !matches!(tier.as_str(), "cli" | "byok" | "local" | "mock") {
+                return Err(AppError::Validation(format!("Invalid AI tier '{tier}'")));
+            }
+            conn.execute(
+                "UPDATE app_settings SET ai_tier = ?1, updated_at = ?2 WHERE id = 1",
+                params![tier, now],
+            )?;
+        }
+
+        if let Some(provider_id) = input.ai_provider_id {
+            let trimmed = provider_id.trim();
+            if trimmed.is_empty() {
+                return Err(AppError::Validation("AI provider ID cannot be empty".into()));
+            }
+            conn.execute(
+                "UPDATE app_settings SET ai_provider_id = ?1, updated_at = ?2 WHERE id = 1",
+                params![trimmed, now],
+            )?;
+        }
+
+        if let Some(cfg_json) = input.ai_config_json {
+            // Validate JSON before storing
+            let _: serde_json::Value = serde_json::from_str(&cfg_json)?;
+            conn.execute(
+                "UPDATE app_settings SET ai_config_json = ?1, updated_at = ?2 WHERE id = 1",
+                params![cfg_json, now],
+            )?;
+        }
+
+        if let Some(mcp_enabled) = input.mcp_enabled {
+            conn.execute(
+                "UPDATE app_settings SET mcp_enabled = ?1, updated_at = ?2 WHERE id = 1",
+                params![if mcp_enabled { 1 } else { 0 }, now],
+            )?;
+        }
+
+        if let Some(tts_provider) = input.tts_provider {
+            if !matches!(
+                tts_provider.as_str(),
+                "web_speech" | "local_kokoro" | "openai_tts"
+            ) {
+                return Err(AppError::Validation(format!(
+                    "Invalid TTS provider '{tts_provider}'"
+                )));
+            }
+            conn.execute(
+                "UPDATE app_settings SET tts_provider = ?1, updated_at = ?2 WHERE id = 1",
+                params![tts_provider, now],
+            )?;
+        }
+
+        if let Some(voice_id) = input.tts_voice_id {
+            conn.execute(
+                "UPDATE app_settings SET tts_voice_id = ?1, updated_at = ?2 WHERE id = 1",
+                params![voice_id.trim(), now],
+            )?;
+        }
+
+        if let Some(speed) = input.tts_speed {
+            let clamped = speed.clamp(0.75, 2.0);
+            conn.execute(
+                "UPDATE app_settings SET tts_speed = ?1, updated_at = ?2 WHERE id = 1",
+                params![clamped, now],
+            )?;
+        }
+
+        if let Some(stt_provider) = input.stt_provider {
+            if !matches!(
+                stt_provider.as_str(),
+                "web_speech" | "local_whisper" | "openai_stt"
+            ) {
+                return Err(AppError::Validation(format!(
+                    "Invalid STT provider '{stt_provider}'"
+                )));
+            }
+            conn.execute(
+                "UPDATE app_settings SET stt_provider = ?1, updated_at = ?2 WHERE id = 1",
+                params![stt_provider, now],
             )?;
         }
 

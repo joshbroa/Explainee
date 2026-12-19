@@ -79,7 +79,9 @@ export function NavRail({
 
         {PRIMARY_NAV_ITEMS.map((item) => {
           const Icon = item.icon;
-          const isActive = activeSection === item.id;
+          const isActive =
+            activeSection === item.id ||
+            (item.id === 'courses' && activeSection === 'studio');
           return (
             <button
               key={item.id}
