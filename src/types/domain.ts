@@ -8,6 +8,10 @@ export type NavSectionId =
 
 export type AnimationIntensity = 'full' | 'reduced' | 'minimal';
 
+export type LessonStatus = 'draft' | 'ready' | 'in_progress' | 'completed';
+
+export type AssetKind = 'document' | 'slides' | 'past_paper' | 'image' | 'notes';
+
 export interface AvatarConfig {
   skin: string;
   face: string;
@@ -72,6 +76,171 @@ export interface UpdatePreferencesInput {
   sfxMuted?: boolean;
   sfxVolume?: number;
   animationIntensity?: AnimationIntensity;
+}
+
+// ============================================================================
+// MILESTONE 2 — COURSES, TOPICS, LESSONS, CONCEPTS & CONTEXT VAULT
+// ============================================================================
+
+export interface CourseSummary {
+  id: string;
+  title: string;
+  description: string;
+  accentColor: string;
+  sortOrder: number;
+  topicsCount: number;
+  lessonsCount: number;
+  completedLessonsCount: number;
+  conceptsCount: number;
+  assetsCount: number;
+  dueCount: number;
+  nextLessonTitle: string | null;
+  nextLessonMinutes: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TopicRecord {
+  id: string;
+  courseId: string;
+  title: string;
+  description: string;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LessonRecord {
+  id: string;
+  courseId: string;
+  topicId: string | null;
+  title: string;
+  description: string;
+  estimatedMinutes: number;
+  status: LessonStatus;
+  sortOrder: number;
+  conceptCount: number;
+  lessonAssetCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ConceptRecord {
+  id: string;
+  lessonId: string;
+  title: string;
+  sortOrder: number;
+  teachingGoal: string;
+  slideDeckJson: string;
+  studentPromptContext: string;
+  mentorPromptContext: string;
+  questionBankJson: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ContextPageExcerpt {
+  pageNumber: number;
+  label: string;
+  text: string;
+}
+
+export interface ContextAssetRecord {
+  id: string;
+  courseId: string;
+  lessonId: string | null;
+  originalFilename: string;
+  relativePath: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  pageCount: number | null;
+  assetKind: AssetKind;
+  excerptPreview: string;
+  createdAt: string;
+}
+
+export interface ContextAssetPreview {
+  asset: ContextAssetRecord;
+  pages: ContextPageExcerpt[];
+}
+
+export interface CourseDetail {
+  course: CourseSummary;
+  topics: TopicRecord[];
+  lessons: LessonRecord[];
+  assets: ContextAssetRecord[];
+}
+
+export interface CreateCourseInput {
+  title: string;
+  description?: string;
+  accentColor?: string;
+}
+
+export interface UpdateCourseInput {
+  id: string;
+  title?: string;
+  description?: string;
+  accentColor?: string;
+}
+
+export interface CreateTopicInput {
+  courseId: string;
+  title: string;
+  description?: string;
+}
+
+export interface UpdateTopicInput {
+  id: string;
+  title?: string;
+  description?: string;
+}
+
+export interface CreateLessonInput {
+  courseId: string;
+  topicId?: string | null;
+  title: string;
+  description?: string;
+  estimatedMinutes?: number;
+}
+
+export interface UpdateLessonInput {
+  id: string;
+  topicId?: string | null;
+  title?: string;
+  description?: string;
+  estimatedMinutes?: number;
+  status?: LessonStatus;
+}
+
+export interface CreateConceptInput {
+  lessonId: string;
+  title: string;
+  teachingGoal?: string;
+  slideDeckJson?: string;
+  studentPromptContext?: string;
+  mentorPromptContext?: string;
+  questionBankJson?: string;
+}
+
+export interface UpdateConceptInput {
+  id: string;
+  title?: string;
+  teachingGoal?: string;
+  slideDeckJson?: string;
+  studentPromptContext?: string;
+  mentorPromptContext?: string;
+  questionBankJson?: string;
+}
+
+export interface ImportArchiveResult {
+  exportKind: string;
+  courseId: string;
+  courseTitle: string;
+  topicsImported: number;
+  lessonsImported: number;
+  conceptsImported: number;
+  assetsImported: number;
 }
 
 export const DEFAULT_AVATAR_CONFIG: AvatarConfig = {

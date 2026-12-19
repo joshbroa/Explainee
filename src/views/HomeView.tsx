@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
@@ -6,34 +7,52 @@ import {
   Flame,
   Gem,
   Layers,
+  Plus,
   Shield,
   SlidersHorizontal,
   Volume2,
   Zap,
 } from 'lucide-react';
 import { sfx } from '../audio/sfx';
+import { listCourses } from '../lib/tauri';
 import { CHESS_RATING_ORDER, CHESS_RATINGS, NORDIC } from '../theme/nordic';
-import { BootstrapState, NavSectionId } from '../types/domain';
+import { BootstrapState, CourseSummary, NavSectionId } from '../types/domain';
 
 interface HomeViewProps {
   bootstrap: BootstrapState;
   onNavigate: (section: NavSectionId) => void;
+  onOpenCourse: (courseId: string | null) => void;
 }
 
 const WEEK_DAYS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
 
-export function HomeView({ bootstrap, onNavigate }: HomeViewProps) {
+export function HomeView({ bootstrap, onNavigate, onOpenCourse }: HomeViewProps) {
+  const [courses, setCourses] = useState<CourseSummary[]>([]);
   const { profile, counts, settings } = bootstrap;
+
+  useEffect(() => {
+    let mounted = true;
+    listCourses()
+      .then((list) => {
+        if (mounted) setCourses(list);
+      })
+      .catch(() => {
+        if (mounted) setCourses([]);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [bootstrap.counts.coursesCount, bootstrap.counts.lessonsCount]);
+
   const xpPct = Math.min(
     100,
     Math.round((profile.xp / Math.max(1, profile.xpForNextLevel)) * 100),
   );
-
-  const todayIndex = (new Date().getDay() + 6) % 7; // Mon=0 .. Sun=6
+  const todayIndex = (new Date().getDay() + 6) % 7;
 
   return (
     <>
-      {/* Left 62%: Daily Streak + XP Bar + Workspace Readiness */}
+      {/* Left 62%: Daily Streak + XP Bar + Active Courses */}
       <div className="w-[62%] h-full min-w-0 min-h-0 flex flex-col gap-[1px] bg-[#E2E8F0]">
         <section className="bg-white px-5 py-4 shrink-0 space-y-3.5">
           <div className="flex items-center justify-between gap-4">
@@ -42,9 +61,9 @@ export function HomeView({ bootstrap, onNavigate }: HomeViewProps) {
                 Welcome back, {profile.displayName}
               </h1>
               <p className="text-[12px] text-[#64748B]">
-                {counts.coursesCount === 0
-                  ? 'Local SQLite vault is initialized and ready. Course creation arrives in Milestone 2.'
-                  : `${counts.dueReviewsCount} concepts due across ${counts.coursesCount} courses.`}
+                {courses.length === 0
+                  ? 'Create your first course or import a .explainee archive to get started.'
+                  : `${counts.lessonsCount} lessons and ${counts.conceptsCount} concepts across ${courses.length} ${courses.length === 1 ? 'course' : 'courses'}.`}
               </p>
             </div>
             <button
@@ -53,10 +72,10 @@ export function HomeView({ bootstrap, onNavigate }: HomeViewProps) {
                 sfx.play('nav_switch');
                 onNavigate('settings');
               }}
-              className={`h-8 px-3.5 inline-flex items-center gap-2 text-[12px] font-semibold shrink-0 cursor-pointer ${NORDIC.primaryBtn}`}
+              className={`h-8 px-3.5 inline-flex items-center gap-2 text-[12px] font-semibold shrink-0 cursor-pointer ${NORDIC.secondaryBtn}`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>Audio & Preferences</span>
+              <span>Preferences</span>
             </button>
           </div>
 
@@ -71,7 +90,9 @@ export function HomeView({ bootstrap, onNavigate }: HomeViewProps) {
                 {WEEK_DAYS.map((day, idx) => {
                   const isToday = idx === todayIndex;
                   const completed =
-                    profile.streakCount > 0 && idx < todayIndex && todayIndex - idx <= profile.streakCount;
+                    profile.streakCount > 0 &&
+                    idx < todayIndex &&
+                    todayIndex - idx <= profile.streakCount;
                   return (
                     <span
                       key={`${day}-${idx}`}
@@ -113,53 +134,123 @@ export function HomeView({ bootstrap, onNavigate }: HomeViewProps) {
         {/* Active Courses Pane */}
         <section className="flex-1 min-h-0 bg-white flex flex-col overflow-hidden">
           <header className="h-10 px-5 flex items-center justify-between border-b border-[#E2E8F0] shrink-0">
-            <h2 className={NORDIC.paneHeadingClass}>Course Library</h2>
+            <h2 className={NORDIC.paneHeadingClass}>Active Courses</h2>
             <button
               type="button"
               onClick={() => {
                 sfx.play('nav_switch');
-                onNavigate('courses');
+                onOpenCourse(null);
               }}
               className={`h-7 px-2.5 inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer ${NORDIC.ghostBtn}`}
             >
-              <span>Open Courses</span>
-              <ArrowRight className="w-3.5 h-3.5" />
+              <Plus className="w-3.5 h-3.5" />
+              <span>Manage Courses</span>
             </button>
           </header>
 
-          <div className="flex-1 min-h-0 overflow-y-auto p-5 flex flex-col justify-between gap-4">
-            <div className="border border-[#E2E8F0] rounded-lg bg-[#F8FAFC] p-4 space-y-2.5">
-              <div className="flex items-center gap-2 text-[13px] font-semibold text-[#0F172A]">
-                <BookOpen className="w-4 h-4 text-[#2563EB]" />
-                <span>No courses in your local vault yet</span>
-              </div>
-              <p className="text-[12px] text-[#475569] leading-relaxed">
-                Your local-first SQLite schema is migrated and seeded. Milestone 2 unlocks full Course, Topic, Lesson, and Context Vault authoring alongside portable <code className="font-mono-tabular text-[11px] text-[#0F172A]">.explainee</code> archive import and export.
-              </p>
-              <div className="grid grid-cols-3 divide-x divide-[#E2E8F0] border border-[#E2E8F0] rounded-md bg-white py-2.5 text-center">
-                <div>
-                  <div className="text-[14px] font-bold text-[#0F172A] font-mono-tabular">
-                    {counts.coursesCount}
+          <div className="flex-1 min-h-0 overflow-y-auto flex flex-col justify-between">
+            {courses.length === 0 ? (
+              <div className="p-5">
+                <div className="border border-[#E2E8F0] rounded-lg bg-[#F8FAFC] p-4 space-y-3">
+                  <div className="flex items-center gap-2 text-[13px] font-semibold text-[#0F172A]">
+                    <BookOpen className="w-4 h-4 text-[#2563EB]" />
+                    <span>No courses in your local vault yet</span>
                   </div>
-                  <div className="text-[11px] text-[#64748B]">Courses</div>
-                </div>
-                <div>
-                  <div className="text-[14px] font-bold text-[#0F172A] font-mono-tabular">
-                    {counts.lessonsCount}
-                  </div>
-                  <div className="text-[11px] text-[#64748B]">Lessons</div>
-                </div>
-                <div>
-                  <div className="text-[14px] font-bold text-[#0F172A] font-mono-tabular">
-                    {counts.conceptsCount}
-                  </div>
-                  <div className="text-[11px] text-[#64748B]">Concepts</div>
+                  <p className="text-[12px] text-[#475569] leading-relaxed">
+                    Create your first course, attach PDFs, slides, or past exam papers to its Context Vault, or import a portable <code className="font-mono-tabular text-[11px] text-[#0F172A]">.explainee</code> archive.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sfx.play('nav_switch');
+                      onOpenCourse(null);
+                    }}
+                    className={`h-8 px-3.5 inline-flex items-center gap-1.5 text-[12px] font-semibold cursor-pointer ${NORDIC.primaryBtn}`}
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Open Course Vault</span>
+                  </button>
                 </div>
               </div>
-            </div>
+            ) : (
+              <div className="divide-y divide-[#E2E8F0]">
+                {courses.map((course, idx) => {
+                  const pct =
+                    course.lessonsCount > 0
+                      ? Math.round(
+                          (course.completedLessonsCount / course.lessonsCount) * 100,
+                        )
+                      : 0;
+                  return (
+                    <div
+                      key={course.id}
+                      className="px-5 py-3.5 flex items-center justify-between gap-4 hover:bg-[#F8FAFC] transition-colors"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              sfx.play('nav_switch');
+                              onOpenCourse(course.id);
+                            }}
+                            className="text-[13px] font-semibold text-[#0F172A] hover:text-[#2563EB] truncate cursor-pointer text-left"
+                          >
+                            {course.title}
+                          </button>
+                          {course.dueCount > 0 && (
+                            <span className="text-[11px] font-medium text-[#0284C7] font-mono-tabular">
+                              {course.dueCount} due
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-3 text-[12px] text-[#64748B]">
+                          <span className="truncate">
+                            {course.nextLessonTitle ??
+                              `${course.lessonsCount} lessons · ${course.assetsCount} vault files`}
+                          </span>
+                          {course.nextLessonMinutes && (
+                            <span className="text-[11px] text-[#94A3B8] font-mono-tabular shrink-0">
+                              ~{course.nextLessonMinutes}m
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2.5 max-w-xs">
+                          <div className="h-1.5 flex-1 bg-[#F1F5F9] rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-[#2563EB] rounded-full"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                          <span className="text-[11px] text-[#475569] font-mono-tabular w-8">
+                            {pct}%
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            sfx.play('nav_switch');
+                            onOpenCourse(course.id);
+                          }}
+                          className={`h-8 px-3 inline-flex items-center gap-1.5 text-[12px] font-semibold cursor-pointer ${
+                            idx === 0 ? NORDIC.primaryBtn : NORDIC.secondaryBtn
+                          }`}
+                        >
+                          <span>Open</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
 
             {/* System Diagnostics Footer Strip */}
-            <div className="border-t border-[#E2E8F0] pt-3 grid grid-cols-2 gap-3 text-[11px] text-[#64748B]">
+            <div className="border-t border-[#E2E8F0] px-5 py-3 grid grid-cols-2 gap-3 text-[11px] text-[#64748B] shrink-0">
               <div className="flex items-center gap-2 min-w-0">
                 <Database className="w-3.5 h-3.5 text-[#475569] shrink-0" />
                 <span className="truncate font-mono-tabular" title={bootstrap.dbPath}>
@@ -182,7 +273,7 @@ export function HomeView({ bootstrap, onNavigate }: HomeViewProps) {
         </section>
       </div>
 
-      {/* Right 38%: Quick Consolidation Card + Official Chess.com Rating Palette Check */}
+      {/* Right 38%: Quick Consolidation + Official 10 Chess.com Rating Palette */}
       <div className="w-[38%] h-full min-w-0 min-h-0 flex flex-col gap-[1px] bg-[#E2E8F0]">
         <section className="bg-white p-5 shrink-0 space-y-3.5">
           <div className="flex items-center justify-between">
@@ -227,7 +318,6 @@ export function HomeView({ bootstrap, onNavigate }: HomeViewProps) {
           </button>
         </section>
 
-        {/* Interactive Official 10 Chess.com Rating Border Tokens & SFX Preview */}
         <section className="flex-1 min-h-0 bg-white flex flex-col overflow-hidden">
           <header className="h-10 px-5 flex items-center justify-between border-b border-[#E2E8F0] shrink-0">
             <h2 className={NORDIC.paneHeadingClass}>Pedagogical Rating System</h2>

@@ -25,3 +25,6 @@ chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "sync", "time", "fs"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+lopdf = "0.35"
+quick-xml = "0.37"

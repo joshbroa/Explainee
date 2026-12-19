@@ -1,13 +1,22 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use chrono::Utc;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
+use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
+use crate::ingestion::{
+    build_excerpt_preview, detect_mime_and_default_kind, extract_context_pages, save_asset_bytes,
+    validate_asset_kind,
+};
 use crate::models::{
-    xp_required_for_next_level, AppSettings, AvatarConfig, BootstrapState, UpdatePreferencesInput,
-    UserProfile, WorkspaceCounts,
+    xp_required_for_next_level, AddContextAssetBytesInput, AddContextAssetPathInput, AppSettings,
+    AvatarConfig, BootstrapState, ConceptRecord, ContextAssetPreview, ContextAssetRecord,
+    ContextPageExcerpt, CourseDetail, CourseSummary, CreateConceptInput, CreateCourseInput,
+    CreateLessonInput, CreateTopicInput, LessonRecord, ReorderLessonsInput, TopicRecord,
+    UpdateConceptInput, UpdateContextAssetKindInput, UpdateCourseInput, UpdateLessonInput,
+    UpdatePreferencesInput, UpdateTopicInput, UserProfile, WorkspaceCounts,
 };
 
 struct Migration {
@@ -25,10 +34,12 @@ const MIGRATIONS: &[Migration] = &[Migration {
 pub struct Database {
     conn: Mutex<Connection>,
     path: PathBuf,
+    app_data_dir: PathBuf,
 }
 
 impl Database {
-    pub fn open(db_path: PathBuf) -> AppResult<Self> {
+    pub fn open(app_data_dir: PathBuf, db_path: PathBuf) -> AppResult<Self> {
+        std::fs::create_dir_all(&app_data_dir)?;
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -36,6 +47,7 @@ impl Database {
         let db = Self {
             conn: Mutex::new(conn),
             path: db_path,
+            app_data_dir,
         };
         db.configure_and_migrate()?;
         Ok(db)
@@ -43,13 +55,20 @@ impl Database {
 
     #[cfg(test)]
     pub fn open_in_memory() -> AppResult<Self> {
+        let temp_dir = std::env::temp_dir().join(format!("explainee_test_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir)?;
         let conn = Connection::open_in_memory()?;
         let db = Self {
             conn: Mutex::new(conn),
             path: PathBuf::from(":memory:"),
+            app_data_dir: temp_dir,
         };
         db.configure_and_migrate()?;
         Ok(db)
+    }
+
+    pub fn app_data_dir(&self) -> &Path {
+        &self.app_data_dir
     }
 
     fn lock_conn(&self) -> AppResult<std::sync::MutexGuard<'_, Connection>> {
@@ -140,6 +159,10 @@ impl Database {
         Ok(())
     }
 
+    // ========================================================================
+    // BOOTSTRAP & PREFERENCES
+    // ========================================================================
+
     pub fn get_bootstrap_state(&self) -> AppResult<BootstrapState> {
         let conn = self.lock_conn()?;
         let profile = Self::query_profile(&conn)?;
@@ -214,6 +237,1131 @@ impl Database {
             db_path: self.path.to_string_lossy().into_owned(),
             app_version: env!("CARGO_PKG_VERSION").to_string(),
         })
+    }
+
+    // ========================================================================
+    // COURSES CRUD
+    // ========================================================================
+
+    pub fn list_courses(&self) -> AppResult<Vec<CourseSummary>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, title, description, accent_color, sort_order, created_at, updated_at
+             FROM courses
+             ORDER BY sort_order ASC, created_at DESC",
+        )?;
+
+        let ids_and_meta: Vec<(String, String, String, String, i64, String, String)> = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut results = Vec::with_capacity(ids_and_meta.len());
+        for (id, title, description, accent_color, sort_order, created_at, updated_at) in
+            ids_and_meta
+        {
+            results.push(Self::build_course_summary(
+                &conn,
+                id,
+                title,
+                description,
+                accent_color,
+                sort_order,
+                created_at,
+                updated_at,
+            )?);
+        }
+        Ok(results)
+    }
+
+    pub fn create_course(&self, input: CreateCourseInput) -> AppResult<CourseSummary> {
+        let title = input.title.trim();
+        if title.is_empty() || title.len() > 120 {
+            return Err(AppError::Validation(
+                "Course title must be between 1 and 120 characters".into(),
+            ));
+        }
+
+        let conn = self.lock_conn()?;
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let description = input.description.unwrap_or_default().trim().to_string();
+        let accent_color = input
+            .accent_color
+            .filter(|c| !c.trim().is_empty())
+            .unwrap_or_else(|| "#2563EB".to_string());
+        let next_order: i64 = conn.query_row(
+            "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM courses",
+            [],
+            |r| r.get(0),
+        )?;
+
+        conn.execute(
+            "INSERT INTO courses (id, title, description, accent_color, sort_order, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![id, title, description, accent_color, next_order, now],
+        )?;
+
+        Self::build_course_summary(
+            &conn,
+            id,
+            title.to_string(),
+            description,
+            accent_color,
+            next_order,
+            now.clone(),
+            now,
+        )
+    }
+
+    pub fn update_course(&self, input: UpdateCourseInput) -> AppResult<CourseSummary> {
+        let conn = self.lock_conn()?;
+        let now = Utc::now().to_rfc3339();
+
+        let existing = conn
+            .query_row(
+                "SELECT title, description, accent_color, sort_order, created_at
+                 FROM courses WHERE id = ?1",
+                params![input.id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or_else(|| AppError::Validation(format!("Course '{}' not found", input.id)))?;
+
+        let title = match input.title {
+            Some(t) => {
+                let trimmed = t.trim().to_string();
+                if trimmed.is_empty() || trimmed.len() > 120 {
+                    return Err(AppError::Validation(
+                        "Course title must be between 1 and 120 characters".into(),
+                    ));
+                }
+                trimmed
+            }
+            None => existing.0,
+        };
+        let description = input
+            .description
+            .map(|d| d.trim().to_string())
+            .unwrap_or(existing.1);
+        let accent_color = input
+            .accent_color
+            .filter(|c| !c.trim().is_empty())
+            .unwrap_or(existing.2);
+
+        conn.execute(
+            "UPDATE courses SET title = ?1, description = ?2, accent_color = ?3, updated_at = ?4 WHERE id = ?5",
+            params![title, description, accent_color, now, input.id],
+        )?;
+
+        Self::build_course_summary(
+            &conn,
+            input.id,
+            title,
+            description,
+            accent_color,
+            existing.3,
+            existing.4,
+            now,
+        )
+    }
+
+    pub fn delete_course(&self, course_id: &str) -> AppResult<()> {
+        let conn = self.lock_conn()?;
+        let affected = conn.execute("DELETE FROM courses WHERE id = ?1", params![course_id])?;
+        if affected == 0 {
+            return Err(AppError::Validation(format!(
+                "Course '{course_id}' not found"
+            )));
+        }
+        drop(conn);
+
+        let asset_dir = self.app_data_dir.join("assets").join(course_id);
+        if asset_dir.exists() {
+            let _ = std::fs::remove_dir_all(asset_dir);
+        }
+        Ok(())
+    }
+
+    pub fn get_course_detail(&self, course_id: &str) -> AppResult<CourseDetail> {
+        let conn = self.lock_conn()?;
+        let row = conn
+            .query_row(
+                "SELECT id, title, description, accent_color, sort_order, created_at, updated_at
+                 FROM courses WHERE id = ?1",
+                params![course_id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or_else(|| AppError::Validation(format!("Course '{course_id}' not found")))?;
+
+        let course = Self::build_course_summary(
+            &conn, row.0, row.1, row.2, row.3, row.4, row.5, row.6,
+        )?;
+        let topics = Self::query_topics(&conn, course_id)?;
+        let lessons = Self::query_lessons(&conn, course_id)?;
+        let assets = Self::query_context_assets(&conn, course_id, None, true)?;
+
+        Ok(CourseDetail {
+            course,
+            topics,
+            lessons,
+            assets,
+        })
+    }
+
+    // ========================================================================
+    // TOPICS CRUD (Optional Grouping)
+    // ========================================================================
+
+    pub fn create_topic(&self, input: CreateTopicInput) -> AppResult<TopicRecord> {
+        let title = input.title.trim();
+        if title.is_empty() || title.len() > 120 {
+            return Err(AppError::Validation(
+                "Topic title must be between 1 and 120 characters".into(),
+            ));
+        }
+
+        let conn = self.lock_conn()?;
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let description = input.description.unwrap_or_default().trim().to_string();
+        let next_order: i64 = conn.query_row(
+            "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM topics WHERE course_id = ?1",
+            params![input.course_id],
+            |r| r.get(0),
+        )?;
+
+        conn.execute(
+            "INSERT INTO topics (id, course_id, title, description, sort_order, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![id, input.course_id, title, description, next_order, now],
+        )?;
+
+        Ok(TopicRecord {
+            id,
+            course_id: input.course_id,
+            title: title.to_string(),
+            description,
+            sort_order: next_order,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    pub fn update_topic(&self, input: UpdateTopicInput) -> AppResult<TopicRecord> {
+        let conn = self.lock_conn()?;
+        let now = Utc::now().to_rfc3339();
+
+        let existing = conn
+            .query_row(
+                "SELECT course_id, title, description, sort_order, created_at FROM topics WHERE id = ?1",
+                params![input.id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or_else(|| AppError::Validation(format!("Topic '{}' not found", input.id)))?;
+
+        let title = match input.title {
+            Some(t) => {
+                let trimmed = t.trim().to_string();
+                if trimmed.is_empty() || trimmed.len() > 120 {
+                    return Err(AppError::Validation(
+                        "Topic title must be between 1 and 120 characters".into(),
+                    ));
+                }
+                trimmed
+            }
+            None => existing.1,
+        };
+        let description = input
+            .description
+            .map(|d| d.trim().to_string())
+            .unwrap_or(existing.2);
+
+        conn.execute(
+            "UPDATE topics SET title = ?1, description = ?2, updated_at = ?3 WHERE id = ?4",
+            params![title, description, now, input.id],
+        )?;
+
+        Ok(TopicRecord {
+            id: input.id,
+            course_id: existing.0,
+            title,
+            description,
+            sort_order: existing.3,
+            created_at: existing.4,
+            updated_at: now,
+        })
+    }
+
+    pub fn delete_topic(&self, topic_id: &str) -> AppResult<()> {
+        let conn = self.lock_conn()?;
+        let affected = conn.execute("DELETE FROM topics WHERE id = ?1", params![topic_id])?;
+        if affected == 0 {
+            return Err(AppError::Validation(format!("Topic '{topic_id}' not found")));
+        }
+        Ok(())
+    }
+
+    // ========================================================================
+    // LESSONS CRUD & ORDERING
+    // ========================================================================
+
+    pub fn get_lesson_by_id(&self, lesson_id: &str) -> AppResult<LessonRecord> {
+        let conn = self.lock_conn()?;
+        Self::query_lesson_by_id(&conn, lesson_id)
+    }
+
+    pub fn create_lesson(&self, input: CreateLessonInput) -> AppResult<LessonRecord> {
+        let title = input.title.trim();
+        if title.is_empty() || title.len() > 160 {
+            return Err(AppError::Validation(
+                "Lesson title must be between 1 and 160 characters".into(),
+            ));
+        }
+
+        let estimated = input.estimated_minutes.unwrap_or(15).clamp(1, 300);
+        let conn = self.lock_conn()?;
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let description = input.description.unwrap_or_default().trim().to_string();
+        let next_order: i64 = conn.query_row(
+            "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM lessons WHERE course_id = ?1",
+            params![input.course_id],
+            |r| r.get(0),
+        )?;
+
+        conn.execute(
+            "INSERT INTO lessons (id, course_id, topic_id, title, description, estimated_minutes, status, sort_order, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'draft', ?7, ?8, ?8)",
+            params![
+                id,
+                input.course_id,
+                input.topic_id,
+                title,
+                description,
+                estimated,
+                next_order,
+                now
+            ],
+        )?;
+
+        Self::query_lesson_by_id(&conn, &id)
+    }
+
+    pub fn update_lesson(&self, input: UpdateLessonInput) -> AppResult<LessonRecord> {
+        let conn = self.lock_conn()?;
+        let existing = Self::query_lesson_by_id(&conn, &input.id)?;
+        let now = Utc::now().to_rfc3339();
+
+        let title = match input.title {
+            Some(t) => {
+                let trimmed = t.trim().to_string();
+                if trimmed.is_empty() || trimmed.len() > 160 {
+                    return Err(AppError::Validation(
+                        "Lesson title must be between 1 and 160 characters".into(),
+                    ));
+                }
+                trimmed
+            }
+            None => existing.title,
+        };
+        let description = input
+            .description
+            .map(|d| d.trim().to_string())
+            .unwrap_or(existing.description);
+        let topic_id = input.topic_id.unwrap_or(existing.topic_id);
+        let estimated_minutes = input
+            .estimated_minutes
+            .map(|m| m.clamp(1, 300))
+            .unwrap_or(existing.estimated_minutes);
+        let status = match input.status {
+            Some(s) => {
+                if !matches!(s.as_str(), "draft" | "ready" | "in_progress" | "completed") {
+                    return Err(AppError::Validation(format!("Invalid lesson status '{s}'")));
+                }
+                s
+            }
+            None => existing.status,
+        };
+
+        conn.execute(
+            "UPDATE lessons
+             SET topic_id = ?1, title = ?2, description = ?3, estimated_minutes = ?4, status = ?5, updated_at = ?6
+             WHERE id = ?7",
+            params![topic_id, title, description, estimated_minutes, status, now, input.id],
+        )?;
+
+        Self::query_lesson_by_id(&conn, &input.id)
+    }
+
+    pub fn delete_lesson(&self, lesson_id: &str) -> AppResult<()> {
+        let conn = self.lock_conn()?;
+        let asset_paths: Vec<String> = {
+            let mut stmt = conn.prepare(
+                "SELECT relative_path FROM context_assets WHERE lesson_id = ?1",
+            )?;
+            let rows = stmt
+                .query_map(params![lesson_id], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+
+        let affected = conn.execute("DELETE FROM lessons WHERE id = ?1", params![lesson_id])?;
+        if affected == 0 {
+            return Err(AppError::Validation(format!(
+                "Lesson '{lesson_id}' not found"
+            )));
+        }
+        drop(conn);
+
+        for rel in asset_paths {
+            let _ = std::fs::remove_file(self.app_data_dir.join(rel));
+        }
+        Ok(())
+    }
+
+    pub fn reorder_lessons(&self, input: ReorderLessonsInput) -> AppResult<Vec<LessonRecord>> {
+        let conn = self.lock_conn()?;
+        let now = Utc::now().to_rfc3339();
+        for (idx, lesson_id) in input.lesson_ids.iter().enumerate() {
+            conn.execute(
+                "UPDATE lessons SET sort_order = ?1, updated_at = ?2 WHERE id = ?3 AND course_id = ?4",
+                params![idx as i64, now, lesson_id, input.course_id],
+            )?;
+        }
+        Self::query_lessons(&conn, &input.course_id)
+    }
+
+    // ========================================================================
+    // CONCEPTS CRUD (with automatic lesson time estimation)
+    // ========================================================================
+
+    pub fn list_concepts(&self, lesson_id: &str) -> AppResult<Vec<ConceptRecord>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, lesson_id, title, sort_order, teaching_goal, slide_deck_json,
+                    student_prompt_context, mentor_prompt_context, question_bank_json,
+                    created_at, updated_at
+             FROM concepts
+             WHERE lesson_id = ?1
+             ORDER BY sort_order ASC, created_at ASC",
+        )?;
+
+        let rows = stmt
+            .query_map(params![lesson_id], |row| {
+                Ok(ConceptRecord {
+                    id: row.get(0)?,
+                    lesson_id: row.get(1)?,
+                    title: row.get(2)?,
+                    sort_order: row.get(3)?,
+                    teaching_goal: row.get(4)?,
+                    slide_deck_json: row.get(5)?,
+                    student_prompt_context: row.get(6)?,
+                    mentor_prompt_context: row.get(7)?,
+                    question_bank_json: row.get(8)?,
+                    created_at: row.get(9)?,
+                    updated_at: row.get(10)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(rows)
+    }
+
+    pub fn create_concept(&self, input: CreateConceptInput) -> AppResult<ConceptRecord> {
+        let title = input.title.trim();
+        if title.is_empty() || title.len() > 160 {
+            return Err(AppError::Validation(
+                "Concept title must be between 1 and 160 characters".into(),
+            ));
+        }
+
+        let conn = self.lock_conn()?;
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let next_order: i64 = conn.query_row(
+            "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM concepts WHERE lesson_id = ?1",
+            params![input.lesson_id],
+            |r| r.get(0),
+        )?;
+
+        let teaching_goal = input.teaching_goal.unwrap_or_default().trim().to_string();
+        let slide_deck_json = input.slide_deck_json.unwrap_or_else(|| "[]".into());
+        let student_prompt_context = input.student_prompt_context.unwrap_or_default();
+        let mentor_prompt_context = input.mentor_prompt_context.unwrap_or_default();
+        let question_bank_json = input.question_bank_json.unwrap_or_else(|| "[]".into());
+
+        conn.execute(
+            "INSERT INTO concepts (
+                id, lesson_id, title, sort_order, teaching_goal, slide_deck_json,
+                student_prompt_context, mentor_prompt_context, question_bank_json,
+                created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+            params![
+                id,
+                input.lesson_id,
+                title,
+                next_order,
+                teaching_goal,
+                slide_deck_json,
+                student_prompt_context,
+                mentor_prompt_context,
+                question_bank_json,
+                now
+            ],
+        )?;
+
+        Self::recompute_lesson_estimate(&conn, &input.lesson_id, &now)?;
+
+        Ok(ConceptRecord {
+            id,
+            lesson_id: input.lesson_id,
+            title: title.to_string(),
+            sort_order: next_order,
+            teaching_goal,
+            slide_deck_json,
+            student_prompt_context,
+            mentor_prompt_context,
+            question_bank_json,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    pub fn update_concept(&self, input: UpdateConceptInput) -> AppResult<ConceptRecord> {
+        let conn = self.lock_conn()?;
+        let now = Utc::now().to_rfc3339();
+
+        let existing = conn
+            .query_row(
+                "SELECT lesson_id, title, sort_order, teaching_goal, slide_deck_json,
+                        student_prompt_context, mentor_prompt_context, question_bank_json, created_at
+                 FROM concepts WHERE id = ?1",
+                params![input.id],
+                |row| {
+                    Ok(ConceptRecord {
+                        id: input.id.clone(),
+                        lesson_id: row.get(0)?,
+                        title: row.get(1)?,
+                        sort_order: row.get(2)?,
+                        teaching_goal: row.get(3)?,
+                        slide_deck_json: row.get(4)?,
+                        student_prompt_context: row.get(5)?,
+                        mentor_prompt_context: row.get(6)?,
+                        question_bank_json: row.get(7)?,
+                        created_at: row.get(8)?,
+                        updated_at: now.clone(),
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| AppError::Validation(format!("Concept '{}' not found", input.id)))?;
+
+        let title = match input.title {
+            Some(t) => {
+                let trimmed = t.trim().to_string();
+                if trimmed.is_empty() || trimmed.len() > 160 {
+                    return Err(AppError::Validation(
+                        "Concept title must be between 1 and 160 characters".into(),
+                    ));
+                }
+                trimmed
+            }
+            None => existing.title,
+        };
+        let teaching_goal = input
+            .teaching_goal
+            .map(|s| s.trim().to_string())
+            .unwrap_or(existing.teaching_goal);
+        let slide_deck_json = input.slide_deck_json.unwrap_or(existing.slide_deck_json);
+        let student_prompt_context = input
+            .student_prompt_context
+            .unwrap_or(existing.student_prompt_context);
+        let mentor_prompt_context = input
+            .mentor_prompt_context
+            .unwrap_or(existing.mentor_prompt_context);
+        let question_bank_json = input
+            .question_bank_json
+            .unwrap_or(existing.question_bank_json);
+
+        conn.execute(
+            "UPDATE concepts
+             SET title = ?1, teaching_goal = ?2, slide_deck_json = ?3,
+                 student_prompt_context = ?4, mentor_prompt_context = ?5,
+                 question_bank_json = ?6, updated_at = ?7
+             WHERE id = ?8",
+            params![
+                title,
+                teaching_goal,
+                slide_deck_json,
+                student_prompt_context,
+                mentor_prompt_context,
+                question_bank_json,
+                now,
+                input.id
+            ],
+        )?;
+
+        Self::recompute_lesson_estimate(&conn, &existing.lesson_id, &now)?;
+
+        Ok(ConceptRecord {
+            id: input.id,
+            lesson_id: existing.lesson_id,
+            title,
+            sort_order: existing.sort_order,
+            teaching_goal,
+            slide_deck_json,
+            student_prompt_context,
+            mentor_prompt_context,
+            question_bank_json,
+            created_at: existing.created_at,
+            updated_at: now,
+        })
+    }
+
+    pub fn delete_concept(&self, concept_id: &str) -> AppResult<()> {
+        let conn = self.lock_conn()?;
+        let lesson_id: Option<String> = conn
+            .query_row(
+                "SELECT lesson_id FROM concepts WHERE id = ?1",
+                params![concept_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+
+        let Some(lesson_id) = lesson_id else {
+            return Err(AppError::Validation(format!(
+                "Concept '{concept_id}' not found"
+            )));
+        };
+
+        conn.execute("DELETE FROM concepts WHERE id = ?1", params![concept_id])?;
+        Self::recompute_lesson_estimate(&conn, &lesson_id, &Utc::now().to_rfc3339())?;
+        Ok(())
+    }
+
+    // ========================================================================
+    // CONTEXT VAULT (Course-level & Lesson-level)
+    // ========================================================================
+
+    pub fn add_context_asset_path(
+        &self,
+        input: AddContextAssetPathInput,
+    ) -> AppResult<ContextAssetRecord> {
+        let path = Path::new(&input.file_path);
+        let filename = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| AppError::Validation("Invalid file path".into()))?
+            .to_string();
+        let bytes = std::fs::read(path)?;
+        self.add_context_asset_bytes(AddContextAssetBytesInput {
+            course_id: input.course_id,
+            lesson_id: input.lesson_id,
+            filename,
+            bytes,
+            asset_kind: input.asset_kind,
+        })
+    }
+
+    pub fn add_context_asset_bytes(
+        &self,
+        input: AddContextAssetBytesInput,
+    ) -> AppResult<ContextAssetRecord> {
+        if input.filename.trim().is_empty() {
+            return Err(AppError::Validation("Filename cannot be empty".into()));
+        }
+
+        let (mime_type, default_kind) = detect_mime_and_default_kind(&input.filename);
+        let asset_kind = match input.asset_kind.as_deref() {
+            Some(k) if !k.trim().is_empty() => validate_asset_kind(k.trim())?,
+            _ => default_kind,
+        };
+
+        let asset_id = Uuid::new_v4().to_string();
+        let rel_path = save_asset_bytes(
+            &self.app_data_dir,
+            &input.course_id,
+            &asset_id,
+            &input.filename,
+            &input.bytes,
+        )?;
+
+        let (page_count, pages) = extract_context_pages(&input.filename, mime_type, &input.bytes);
+        let file_size_bytes = input.bytes.len() as i64;
+
+        self.insert_imported_context_asset(
+            &asset_id,
+            &input.course_id,
+            input.lesson_id.as_deref(),
+            &input.filename,
+            &rel_path,
+            mime_type,
+            file_size_bytes,
+            page_count,
+            asset_kind,
+            &pages,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_imported_context_asset(
+        &self,
+        asset_id: &str,
+        course_id: &str,
+        lesson_id: Option<&str>,
+        original_filename: &str,
+        relative_path: &str,
+        mime_type: &str,
+        file_size_bytes: i64,
+        page_count: Option<i64>,
+        asset_kind: &str,
+        pages: &[ContextPageExcerpt],
+    ) -> AppResult<ContextAssetRecord> {
+        let valid_kind = validate_asset_kind(asset_kind)?;
+        let pages_json = serde_json::to_string(pages)?;
+        let preview = build_excerpt_preview(pages, mime_type);
+        let now = Utc::now().to_rfc3339();
+
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO context_assets (
+                id, course_id, lesson_id, original_filename, relative_path,
+                mime_type, file_size_bytes, page_count, extracted_text_json, asset_kind, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                asset_id,
+                course_id,
+                lesson_id,
+                original_filename,
+                relative_path,
+                mime_type,
+                file_size_bytes,
+                page_count,
+                pages_json,
+                valid_kind,
+                now
+            ],
+        )?;
+
+        Ok(ContextAssetRecord {
+            id: asset_id.to_string(),
+            course_id: course_id.to_string(),
+            lesson_id: lesson_id.map(|s| s.to_string()),
+            original_filename: original_filename.to_string(),
+            relative_path: relative_path.to_string(),
+            mime_type: mime_type.to_string(),
+            file_size_bytes,
+            page_count,
+            asset_kind: valid_kind.to_string(),
+            excerpt_preview: preview,
+            created_at: now,
+        })
+    }
+
+    pub fn list_context_assets(
+        &self,
+        course_id: &str,
+        lesson_id: Option<&str>,
+        include_course_level: bool,
+    ) -> AppResult<Vec<ContextAssetRecord>> {
+        let conn = self.lock_conn()?;
+        Self::query_context_assets(&conn, course_id, lesson_id, include_course_level)
+    }
+
+    pub fn get_context_asset_preview(&self, asset_id: &str) -> AppResult<ContextAssetPreview> {
+        let conn = self.lock_conn()?;
+        let row = conn
+            .query_row(
+                "SELECT id, course_id, lesson_id, original_filename, relative_path,
+                        mime_type, file_size_bytes, page_count, extracted_text_json, asset_kind, created_at
+                 FROM context_assets WHERE id = ?1",
+                params![asset_id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, i64>(6)?,
+                        r.get::<_, Option<i64>>(7)?,
+                        r.get::<_, String>(8)?,
+                        r.get::<_, String>(9)?,
+                        r.get::<_, String>(10)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or_else(|| AppError::Validation(format!("Context asset '{asset_id}' not found")))?;
+
+        let pages: Vec<ContextPageExcerpt> = serde_json::from_str(&row.8).unwrap_or_default();
+        let preview = build_excerpt_preview(&pages, &row.5);
+
+        Ok(ContextAssetPreview {
+            asset: ContextAssetRecord {
+                id: row.0,
+                course_id: row.1,
+                lesson_id: row.2,
+                original_filename: row.3,
+                relative_path: row.4,
+                mime_type: row.5,
+                file_size_bytes: row.6,
+                page_count: row.7,
+                asset_kind: row.9,
+                excerpt_preview: preview,
+                created_at: row.10,
+            },
+            pages,
+        })
+    }
+
+    pub fn update_context_asset_kind(
+        &self,
+        input: UpdateContextAssetKindInput,
+    ) -> AppResult<ContextAssetRecord> {
+        let valid_kind = validate_asset_kind(input.asset_kind.trim())?;
+        let conn = self.lock_conn()?;
+        let affected = conn.execute(
+            "UPDATE context_assets SET asset_kind = ?1 WHERE id = ?2",
+            params![valid_kind, input.id],
+        )?;
+        if affected == 0 {
+            return Err(AppError::Validation(format!(
+                "Context asset '{}' not found",
+                input.id
+            )));
+        }
+        drop(conn);
+        Ok(self.get_context_asset_preview(&input.id)?.asset)
+    }
+
+    pub fn delete_context_asset(&self, asset_id: &str) -> AppResult<()> {
+        let conn = self.lock_conn()?;
+        let rel_path: Option<String> = conn
+            .query_row(
+                "SELECT relative_path FROM context_assets WHERE id = ?1",
+                params![asset_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+
+        let Some(rel_path) = rel_path else {
+            return Err(AppError::Validation(format!(
+                "Context asset '{asset_id}' not found"
+            )));
+        };
+
+        conn.execute("DELETE FROM context_assets WHERE id = ?1", params![asset_id])?;
+        drop(conn);
+
+        let full_path = self.app_data_dir.join(rel_path);
+        if full_path.exists() {
+            let _ = std::fs::remove_file(full_path);
+        }
+        Ok(())
+    }
+
+    // ========================================================================
+    // INTERNAL QUERY HELPERS
+    // ========================================================================
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_course_summary(
+        conn: &Connection,
+        id: String,
+        title: String,
+        description: String,
+        accent_color: String,
+        sort_order: i64,
+        created_at: String,
+        updated_at: String,
+    ) -> AppResult<CourseSummary> {
+        let now = Utc::now().to_rfc3339();
+        let topics_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM topics WHERE course_id = ?1",
+            params![id],
+            |r| r.get(0),
+        )?;
+        let lessons_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM lessons WHERE course_id = ?1",
+            params![id],
+            |r| r.get(0),
+        )?;
+        let completed_lessons_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM lessons WHERE course_id = ?1 AND status = 'completed'",
+            params![id],
+            |r| r.get(0),
+        )?;
+        let concepts_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM concepts c JOIN lessons l ON l.id = c.lesson_id WHERE l.course_id = ?1",
+            params![id],
+            |r| r.get(0),
+        )?;
+        let assets_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM context_assets WHERE course_id = ?1",
+            params![id],
+            |r| r.get(0),
+        )?;
+        let due_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM fsrs_states f
+             JOIN concepts c ON c.id = f.concept_id
+             JOIN lessons l ON l.id = c.lesson_id
+             WHERE l.course_id = ?1 AND f.due_at <= ?2",
+            params![id, now],
+            |r| r.get(0),
+        )?;
+        let next_lesson: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT title, estimated_minutes FROM lessons
+                 WHERE course_id = ?1 AND status != 'completed'
+                 ORDER BY CASE status WHEN 'in_progress' THEN 0 WHEN 'ready' THEN 1 ELSE 2 END, sort_order ASC
+                 LIMIT 1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+
+        Ok(CourseSummary {
+            id,
+            title,
+            description,
+            accent_color,
+            sort_order,
+            topics_count,
+            lessons_count,
+            completed_lessons_count,
+            concepts_count,
+            assets_count,
+            due_count,
+            next_lesson_title: next_lesson.as_ref().map(|x| x.0.clone()),
+            next_lesson_minutes: next_lesson.map(|x| x.1),
+            created_at,
+            updated_at,
+        })
+    }
+
+    fn query_topics(conn: &Connection, course_id: &str) -> AppResult<Vec<TopicRecord>> {
+        let mut stmt = conn.prepare(
+            "SELECT id, course_id, title, description, sort_order, created_at, updated_at
+             FROM topics WHERE course_id = ?1
+             ORDER BY sort_order ASC, created_at ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![course_id], |r| {
+                Ok(TopicRecord {
+                    id: r.get(0)?,
+                    course_id: r.get(1)?,
+                    title: r.get(2)?,
+                    description: r.get(3)?,
+                    sort_order: r.get(4)?,
+                    created_at: r.get(5)?,
+                    updated_at: r.get(6)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    fn query_lessons(conn: &Connection, course_id: &str) -> AppResult<Vec<LessonRecord>> {
+        let mut stmt = conn.prepare(
+            "SELECT l.id, l.course_id, l.topic_id, l.title, l.description,
+                    l.estimated_minutes, l.status, l.sort_order, l.created_at, l.updated_at,
+                    (SELECT COUNT(*) FROM concepts c WHERE c.lesson_id = l.id) AS concept_count,
+                    (SELECT COUNT(*) FROM context_assets a WHERE a.lesson_id = l.id) AS lesson_asset_count
+             FROM lessons l
+             WHERE l.course_id = ?1
+             ORDER BY l.sort_order ASC, l.created_at ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![course_id], |r| {
+                Ok(LessonRecord {
+                    id: r.get(0)?,
+                    course_id: r.get(1)?,
+                    topic_id: r.get(2)?,
+                    title: r.get(3)?,
+                    description: r.get(4)?,
+                    estimated_minutes: r.get(5)?,
+                    status: r.get(6)?,
+                    sort_order: r.get(7)?,
+                    created_at: r.get(8)?,
+                    updated_at: r.get(9)?,
+                    concept_count: r.get(10)?,
+                    lesson_asset_count: r.get(11)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    fn query_lesson_by_id(conn: &Connection, lesson_id: &str) -> AppResult<LessonRecord> {
+        conn.query_row(
+            "SELECT l.id, l.course_id, l.topic_id, l.title, l.description,
+                    l.estimated_minutes, l.status, l.sort_order, l.created_at, l.updated_at,
+                    (SELECT COUNT(*) FROM concepts c WHERE c.lesson_id = l.id) AS concept_count,
+                    (SELECT COUNT(*) FROM context_assets a WHERE a.lesson_id = l.id) AS lesson_asset_count
+             FROM lessons l
+             WHERE l.id = ?1",
+            params![lesson_id],
+            |r| {
+                Ok(LessonRecord {
+                    id: r.get(0)?,
+                    course_id: r.get(1)?,
+                    topic_id: r.get(2)?,
+                    title: r.get(3)?,
+                    description: r.get(4)?,
+                    estimated_minutes: r.get(5)?,
+                    status: r.get(6)?,
+                    sort_order: r.get(7)?,
+                    created_at: r.get(8)?,
+                    updated_at: r.get(9)?,
+                    concept_count: r.get(10)?,
+                    lesson_asset_count: r.get(11)?,
+                })
+            },
+        )
+        .optional()?
+        .ok_or_else(|| AppError::Validation(format!("Lesson '{lesson_id}' not found")))
+    }
+
+    fn query_context_assets(
+        conn: &Connection,
+        course_id: &str,
+        lesson_id: Option<&str>,
+        include_course_level: bool,
+    ) -> AppResult<Vec<ContextAssetRecord>> {
+        let mut results = Vec::new();
+        let sql = match (lesson_id, include_course_level) {
+            (Some(_), true) => {
+                "SELECT id, course_id, lesson_id, original_filename, relative_path,
+                        mime_type, file_size_bytes, page_count, extracted_text_json, asset_kind, created_at
+                 FROM context_assets
+                 WHERE course_id = ?1 AND (lesson_id IS NULL OR lesson_id = ?2)
+                 ORDER BY created_at DESC"
+            }
+            (Some(_), false) => {
+                "SELECT id, course_id, lesson_id, original_filename, relative_path,
+                        mime_type, file_size_bytes, page_count, extracted_text_json, asset_kind, created_at
+                 FROM context_assets
+                 WHERE course_id = ?1 AND lesson_id = ?2
+                 ORDER BY created_at DESC"
+            }
+            (None, _) => {
+                "SELECT id, course_id, lesson_id, original_filename, relative_path,
+                        mime_type, file_size_bytes, page_count, extracted_text_json, asset_kind, created_at
+                 FROM context_assets
+                 WHERE course_id = ?1
+                 ORDER BY created_at DESC"
+            }
+        };
+
+        let mut stmt = conn.prepare(sql)?;
+        let mapper = |r: &rusqlite::Row<'_>| {
+            let mime: String = r.get(5)?;
+            let extracted_json: String = r.get(8)?;
+            let pages: Vec<ContextPageExcerpt> =
+                serde_json::from_str(&extracted_json).unwrap_or_default();
+            let preview = build_excerpt_preview(&pages, &mime);
+            Ok(ContextAssetRecord {
+                id: r.get(0)?,
+                course_id: r.get(1)?,
+                lesson_id: r.get(2)?,
+                original_filename: r.get(3)?,
+                relative_path: r.get(4)?,
+                mime_type: mime,
+                file_size_bytes: r.get(6)?,
+                page_count: r.get(7)?,
+                asset_kind: r.get(9)?,
+                excerpt_preview: preview,
+                created_at: r.get(10)?,
+            })
+        };
+
+        if let Some(lid) = lesson_id {
+            for row in stmt.query_map(params![course_id, lid], mapper)? {
+                results.push(row?);
+            }
+        } else {
+            for row in stmt.query_map(params![course_id], mapper)? {
+                results.push(row?);
+            }
+        }
+
+        Ok(results)
+    }
+
+    fn recompute_lesson_estimate(
+        conn: &Connection,
+        lesson_id: &str,
+        now: &str,
+    ) -> AppResult<()> {
+        let mut stmt = conn.prepare(
+            "SELECT slide_deck_json, question_bank_json FROM concepts WHERE lesson_id = ?1",
+        )?;
+        let rows: Vec<(String, String)> = stmt
+            .query_map(params![lesson_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        if rows.is_empty() {
+            return Ok(());
+        }
+
+        // Baseline: ~5 min per concept (learning + Feynman teaching), plus extra time for deeper slides/questions
+        let mut total_minutes = 0i64;
+        for (slides_json, questions_json) in &rows {
+            let slide_count = serde_json::from_str::<Vec<serde_json::Value>>(slides_json)
+                .map(|v| v.len() as i64)
+                .unwrap_or(0);
+            let q_count = serde_json::from_str::<Vec<serde_json::Value>>(questions_json)
+                .map(|v| v.len() as i64)
+                .unwrap_or(0);
+            total_minutes += 5 + (slide_count / 2) + q_count;
+        }
+        let clamped = total_minutes.clamp(5, 180);
+
+        conn.execute(
+            "UPDATE lessons SET estimated_minutes = ?1, updated_at = ?2 WHERE id = ?3",
+            params![clamped, now, lesson_id],
+        )?;
+        Ok(())
     }
 
     fn query_profile(conn: &Connection) -> AppResult<UserProfile> {
@@ -305,6 +1453,7 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::archive::{export_course_bytes, export_lesson_bytes, import_archive_bytes};
 
     #[test]
     fn initializes_migrations_and_seeds_defaults() {
@@ -343,21 +1492,23 @@ mod tests {
         assert_eq!(updated.settings.sfx_volume, 45);
         assert_eq!(updated.settings.animation_intensity, "reduced");
 
-        let invalid_volume = db.update_preferences(UpdatePreferencesInput {
-            display_name: None,
-            sfx_muted: None,
-            sfx_volume: Some(150),
-            animation_intensity: None,
-        });
-        assert!(invalid_volume.is_err());
+        assert!(db
+            .update_preferences(UpdatePreferencesInput {
+                display_name: None,
+                sfx_muted: None,
+                sfx_volume: Some(150),
+                animation_intensity: None,
+            })
+            .is_err());
 
-        let invalid_intensity = db.update_preferences(UpdatePreferencesInput {
-            display_name: None,
-            sfx_muted: None,
-            sfx_volume: None,
-            animation_intensity: Some("turbo".into()),
-        });
-        assert!(invalid_intensity.is_err());
+        assert!(db
+            .update_preferences(UpdatePreferencesInput {
+                display_name: None,
+                sfx_muted: None,
+                sfx_volume: None,
+                animation_intensity: Some("turbo".into()),
+            })
+            .is_err());
     }
 
     #[test]
@@ -366,5 +1517,167 @@ mod tests {
         assert_eq!(xp_required_for_next_level(2), 254);
         assert_eq!(xp_required_for_next_level(5), 878);
         assert_eq!(xp_required_for_next_level(10), 2238);
+    }
+
+    #[test]
+    fn course_topic_lesson_concept_crud_and_nullable_topic_delete() {
+        let db = Database::open_in_memory().unwrap();
+        let course = db
+            .create_course(CreateCourseInput {
+                title: "A-Level Physics".into(),
+                description: Some("AQA Specification".into()),
+                accent_color: None,
+            })
+            .unwrap();
+
+        let topic = db
+            .create_topic(CreateTopicInput {
+                course_id: course.id.clone(),
+                title: "Waves & Superposition".into(),
+                description: None,
+            })
+            .unwrap();
+
+        let lesson = db
+            .create_lesson(CreateLessonInput {
+                course_id: course.id.clone(),
+                topic_id: Some(topic.id.clone()),
+                title: "Interference & Path Difference".into(),
+                description: None,
+                estimated_minutes: Some(12),
+            })
+            .unwrap();
+
+        assert_eq!(lesson.topic_id.as_deref(), Some(topic.id.as_str()));
+
+        // Create 3 concepts -> auto-recomputes estimated_minutes to >= 15
+        for idx in 1..=3 {
+            db.create_concept(CreateConceptInput {
+                lesson_id: lesson.id.clone(),
+                title: format!("Concept {idx}"),
+                teaching_goal: Some("Explain clearly without jargon".into()),
+                slide_deck_json: None,
+                student_prompt_context: None,
+                mentor_prompt_context: None,
+                question_bank_json: None,
+            })
+            .unwrap();
+        }
+
+        let updated_lesson = db.get_lesson_by_id(&lesson.id).unwrap();
+        assert_eq!(updated_lesson.concept_count, 3);
+        assert_eq!(updated_lesson.estimated_minutes, 15);
+
+        // Deleting a topic preserves the lesson with topic_id = None
+        db.delete_topic(&topic.id).unwrap();
+        let ungrouped = db.get_lesson_by_id(&lesson.id).unwrap();
+        assert!(ungrouped.topic_id.is_none());
+    }
+
+    #[test]
+    fn context_vault_and_explainee_archive_round_trip() {
+        let src_db = Database::open_in_memory().unwrap();
+        let course = src_db
+            .create_course(CreateCourseInput {
+                title: "A-Level Physics".into(),
+                description: Some("Waves and Quantum".into()),
+                accent_color: Some("#2563EB".into()),
+            })
+            .unwrap();
+
+        let topic = src_db
+            .create_topic(CreateTopicInput {
+                course_id: course.id.clone(),
+                title: "Topic 1: Waves".into(),
+                description: None,
+            })
+            .unwrap();
+
+        let lesson = src_db
+            .create_lesson(CreateLessonInput {
+                course_id: course.id.clone(),
+                topic_id: Some(topic.id.clone()),
+                title: "Lesson 3: Interference".into(),
+                description: Some("Two-source interference".into()),
+                estimated_minutes: Some(20),
+            })
+            .unwrap();
+
+        src_db
+            .create_concept(CreateConceptInput {
+                lesson_id: lesson.id.clone(),
+                title: "Superposition Principle".into(),
+                teaching_goal: Some("Explain displacement addition".into()),
+                slide_deck_json: Some(r#"[{"title":"Slide 1"}]"#.into()),
+                student_prompt_context: Some("Ask about two speakers".into()),
+                mentor_prompt_context: Some("Do not spoil path difference".into()),
+                question_bank_json: None,
+            })
+            .unwrap();
+
+        // Add course-level context and lesson-level context
+        src_db
+            .add_context_asset_bytes(AddContextAssetBytesInput {
+                course_id: course.id.clone(),
+                lesson_id: None,
+                filename: "Physics_Syllabus.md".into(),
+                bytes: b"# Waves Syllabus\nPath difference and coherence.".to_vec(),
+                asset_kind: Some("notes".into()),
+            })
+            .unwrap();
+
+        src_db
+            .add_context_asset_bytes(AddContextAssetBytesInput {
+                course_id: course.id.clone(),
+                lesson_id: Some(lesson.id.clone()),
+                filename: "Interference_Past_Paper.txt".into(),
+                bytes: b"Q3b (4 marks): Explain silent spots between two speakers.".to_vec(),
+                asset_kind: Some("past_paper".into()),
+            })
+            .unwrap();
+
+        // 1) Whole-course .explainee export -> import into fresh DB
+        let course_zip = export_course_bytes(&src_db, &course.id).unwrap();
+        let dest_db = Database::open_in_memory().unwrap();
+        let imported = import_archive_bytes(&dest_db, &course_zip, None).unwrap();
+
+        assert_eq!(imported.export_kind, "course");
+        assert_eq!(imported.topics_imported, 1);
+        assert_eq!(imported.lessons_imported, 1);
+        assert_eq!(imported.concepts_imported, 1);
+        assert_eq!(imported.assets_imported, 2);
+
+        let dest_detail = dest_db.get_course_detail(&imported.course_id).unwrap();
+        assert_eq!(dest_detail.course.title, "A-Level Physics");
+        assert_eq!(dest_detail.topics[0].title, "Topic 1: Waves");
+        assert_eq!(
+            dest_detail.lessons[0].topic_id.as_deref(),
+            Some(dest_detail.topics[0].id.as_str())
+        );
+        assert_eq!(dest_detail.assets.len(), 2);
+
+        // Verify disk files unpacked cleanly
+        for asset in &dest_detail.assets {
+            assert!(dest_db.app_data_dir().join(&asset.relative_path).exists());
+        }
+
+        // 2) Single-lesson .explainee export -> import into fresh DB preserving Topic
+        let lesson_zip = export_lesson_bytes(&src_db, &lesson.id).unwrap();
+        let third_db = Database::open_in_memory().unwrap();
+        let lesson_import = import_archive_bytes(&third_db, &lesson_zip, None).unwrap();
+
+        assert_eq!(lesson_import.export_kind, "lesson");
+        assert_eq!(lesson_import.topics_imported, 1);
+        assert_eq!(lesson_import.lessons_imported, 1);
+        assert_eq!(lesson_import.concepts_imported, 1);
+        assert_eq!(lesson_import.assets_imported, 2);
+
+        let third_detail = third_db.get_course_detail(&lesson_import.course_id).unwrap();
+        assert_eq!(third_detail.topics.len(), 1);
+        assert_eq!(third_detail.topics[0].title, "Topic 1: Waves");
+        assert_eq!(
+            third_detail.lessons[0].topic_id.as_deref(),
+            Some(third_detail.topics[0].id.as_str())
+        );
     }
 }

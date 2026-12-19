@@ -1,0 +1,75 @@
+# Explainee
+
+> **Work in Progress (Active Milestone Development)** — This temporary README will be expanded into the complete user & contributor guide in Milestone 7.
+
+**Explainee** is an open-source, local-first desktop learning studio built around the **Feynman Technique** — teaching AI student personas under Socratic mentor supervision, with Chess.com-style pedagogical move ratings, full spoiler protection, FSRS spaced repetition, and a crisp **Nordic Native** desktop interface.
+
+---
+
+## Tech Stack
+
+- **Desktop Shell & Backend:** Rust + [Tauri v2](https://v2.tauri.app/)
+- **Local Persistence:** SQLite (`rusqlite`, WAL mode, versioned schema migrations in `src-tauri/migrations/`)
+- **Frontend:** React 19 + TypeScript + Vite + Tailwind CSS v4
+- **Icons & Audio:** `lucide-react` stroke icons (zero emojis) + synthesized Web Audio API SFX engine
+- **Portability:** `.explainee` ZIP archive format for sharing full courses or individual lessons (preserving topics and context files)
+
+---
+
+## Current Milestone Progress
+
+- [x] **Milestone 1 — Foundation & Nordic Native Shell:** Tauri v2 + React/TS/Tailwind scaffold, SQLite WAL migrations, Web Audio SFX engine, layered 2D SVG avatar, anchored-burger collapsible left nav rail, and `merge-milestone.cmd`.
+- [x] **Milestone 2 — Course Library, Context Vault & `.explainee` Portability:** Full Course / optional Topic / Lesson / Concept CRUD, PDF/PPTX/DOCX/Markdown/Image Context Vault ingestion, and `.explainee` ZIP export/import.
+- [ ] **Milestone 3 — Pluggable AI (CLI-First + Embedded MCP), TTS/STT & Lesson Studio**
+- [ ] **Milestone 4 — Interleaved Lesson Engine, Animated Slide Player & Dual-Agent Teaching Arena**
+- [ ] **Milestone 5 — Consolidation (FSRS Spaced Repetition)**
+- [ ] **Milestone 6 — Gamification, Chests, Gem Shop & 2D Character Creator**
+- [ ] **Milestone 7 — Polish, Open-Source Readiness, Full Documentation & E2E Testing**
+
+---
+
+## Local Development
+
+### Prerequisites
+- **Node.js** 20+ & **npm**
+- **Rust** toolchain (`rustup` / `cargo`)
+- Platform Tauri v2 prerequisites (on Windows: Visual Studio C++ Build Tools + Microsoft Edge WebView2)
+
+### Commands
+
+```bash
+# Install frontend dependencies
+npm install
+
+# Run frontend in browser preview mode (http://localhost:1420)
+npm run dev
+
+# Run the native Tauri v2 desktop application
+npm run tauri dev
+
+# Typecheck & build frontend
+npm run build
+
+# Run Rust checks & unit tests
+cargo check --manifest-path src-tauri/Cargo.toml
+cargo test --manifest-path src-tauri/Cargo.toml
+```
+
+---
+
+## Repository Structure
+
+```text
+Explainee/
+├── src/                  # React 19 + TypeScript + Tailwind CSS UI
+│   ├── audio/            # Synthesized Web Audio API SFX engine
+│   ├── components/       # Shell, 2D Vector Avatar, reusable Nordic Native components
+│   ├── lib/              # Tauri IPC wrappers & browser preview fallback
+│   ├── styles/           # Nordic Native CSS tokens & typography rules
+│   ├── theme/            # Design tokens & official 10 Chess.com rating definitions
+│   └── views/            # Desktop workspace screens
+├── src-tauri/            # Rust Tauri v2 backend
+│   ├── migrations/       # Versioned SQLite schema migrations
+│   └── src/              # Database layer, context ingestion, .explainee archives, IPC commands
+└── merge-milestone.cmd   # Windows milestone release helper (gemini-dev -> main)
+```
