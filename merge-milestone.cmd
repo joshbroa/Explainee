@@ -5,15 +5,15 @@ $ErrorActionPreference = 'Continue'
 
 function Invoke-Git {
     param(
-        [Parameter(Mandatory = $true)][string[]]$Args,
+        [Parameter(Mandatory = $true)][string[]]$GitArgs,
         [switch]$Quiet
     )
     if ($Quiet) {
-        $null = & git @Args 2>&1
+        & git @GitArgs *> $null
     } else {
-        & git @Args
+        & git @GitArgs 2>&1 | ForEach-Object { Write-Host "$_" }
     }
-    return $LASTEXITCODE
+    return [int]$LASTEXITCODE
 }
 
 try {
@@ -38,7 +38,7 @@ try {
     }
 
     # 3. Verify local gemini-dev branch exists
-    if ((Invoke-Git -Args @("show-ref", "--verify", "--quiet", "refs/heads/gemini-dev") -Quiet) -ne 0) {
+    if ((Invoke-Git -GitArgs @("show-ref", "--verify", "--quiet", "refs/heads/gemini-dev") -Quiet) -ne 0) {
         Write-Host "[ERROR] Local branch 'gemini-dev' does not exist." -ForegroundColor Red
         return
     }
@@ -79,7 +79,7 @@ try {
 
     # [1/6] Fetch origin
     Write-Host "[1/6] Fetching origin..." -ForegroundColor Cyan
-    if ((Invoke-Git -Args @("fetch", "origin")) -ne 0) {
+    if ((Invoke-Git -GitArgs @("fetch", "origin")) -ne 0) {
         Write-Host "[ERROR] Failed to fetch from origin. Check your network or Git credentials." -ForegroundColor Red
         return
     }
@@ -87,7 +87,7 @@ try {
     # [2/6] Ensure on gemini-dev and pushed to origin/gemini-dev
     Write-Host ""
     Write-Host "[2/6] Verifying gemini-dev is pushed to origin/gemini-dev..." -ForegroundColor Cyan
-    if ((Invoke-Git -Args @("checkout", "gemini-dev")) -ne 0) {
+    if ((Invoke-Git -GitArgs @("checkout", "gemini-dev")) -ne 0) {
         Write-Host "[ERROR] Could not switch to gemini-dev." -ForegroundColor Red
         return
     }
@@ -95,10 +95,10 @@ try {
     $trackedCount = (& git ls-files | Measure-Object).Count
     Write-Host "  Tracked files on gemini-dev: $trackedCount" -ForegroundColor DarkGray
 
-    $hasRemoteDev = (Invoke-Git -Args @("rev-parse", "--verify", "--quiet", "origin/gemini-dev") -Quiet) -eq 0
+    $hasRemoteDev = (Invoke-Git -GitArgs @("rev-parse", "--verify", "--quiet", "origin/gemini-dev") -Quiet) -eq 0
     if (-not $hasRemoteDev) {
         Write-Host "  origin/gemini-dev does not exist yet. Pushing gemini-dev to origin..."
-        if ((Invoke-Git -Args @("push", "-u", "origin", "gemini-dev")) -ne 0) {
+        if ((Invoke-Git -GitArgs @("push", "-u", "origin", "gemini-dev")) -ne 0) {
             Write-Host "[ERROR] Failed to push gemini-dev to origin." -ForegroundColor Red
             return
         }
@@ -107,7 +107,7 @@ try {
         $remoteDev = (& git rev-parse origin/gemini-dev).Trim()
         if ($localDev -ne $remoteDev) {
             Write-Host "  Pushing latest gemini-dev commits to origin/gemini-dev..."
-            if ((Invoke-Git -Args @("push", "origin", "gemini-dev")) -ne 0) {
+            if ((Invoke-Git -GitArgs @("push", "origin", "gemini-dev")) -ne 0) {
                 Write-Host "[ERROR] Failed to push gemini-dev to origin/gemini-dev." -ForegroundColor Red
                 return
             }
@@ -119,31 +119,31 @@ try {
     # [3/6] Checkout main and fast-forward pull from origin/main
     Write-Host ""
     Write-Host "[3/6] Checking out main and fast-forwarding from origin/main..." -ForegroundColor Cyan
-    if ((Invoke-Git -Args @("checkout", "main")) -ne 0) {
+    if ((Invoke-Git -GitArgs @("checkout", "main")) -ne 0) {
         Write-Host "[ERROR] Could not switch to main. Returning to gemini-dev..." -ForegroundColor Red
-        Invoke-Git -Args @("checkout", "gemini-dev") -Quiet | Out-Null
+        Invoke-Git -GitArgs @("checkout", "gemini-dev") -Quiet | Out-Null
         return
     }
 
-    if ((Invoke-Git -Args @("pull", "origin", "main", "--ff-only")) -ne 0) {
+    if ((Invoke-Git -GitArgs @("pull", "origin", "main", "--ff-only")) -ne 0) {
         Write-Host "[ERROR] Could not fast-forward main from origin/main." -ForegroundColor Red
         Write-Host "        Switching safely back to gemini-dev..."
-        Invoke-Git -Args @("checkout", "gemini-dev") -Quiet | Out-Null
+        Invoke-Git -GitArgs @("checkout", "gemini-dev") -Quiet | Out-Null
         return
     }
 
     # [4/6] Merge gemini-dev into main (--no-ff)
     Write-Host ""
     Write-Host "[4/6] Merging gemini-dev into main (--no-ff)..." -ForegroundColor Cyan
-    if ((Invoke-Git -Args @("merge", "--no-ff", "gemini-dev", "-m", $milestoneMsg)) -ne 0) {
+    if ((Invoke-Git -GitArgs @("merge", "--no-ff", "gemini-dev", "-m", $milestoneMsg)) -ne 0) {
         Write-Host ""
         Write-Host "====================================================================" -ForegroundColor Red
         Write-Host "  [CONFLICT] A merge conflict occurred while merging into main." -ForegroundColor Red
         Write-Host "====================================================================" -ForegroundColor Red
         Write-Host ""
         Write-Host "Aborting merge and returning safely to gemini-dev..."
-        Invoke-Git -Args @("merge", "--abort") | Out-Null
-        Invoke-Git -Args @("checkout", "gemini-dev") | Out-Null
+        Invoke-Git -GitArgs @("merge", "--abort") | Out-Null
+        Invoke-Git -GitArgs @("checkout", "gemini-dev") | Out-Null
         Write-Host ""
         Write-Host "Recovery instructions:"
         Write-Host "  1. Run: git checkout gemini-dev"
@@ -157,9 +157,9 @@ try {
     # [5/6] Push main to origin
     Write-Host ""
     Write-Host "[5/6] Pushing main to origin..." -ForegroundColor Cyan
-    if ((Invoke-Git -Args @("push", "origin", "main")) -ne 0) {
+    if ((Invoke-Git -GitArgs @("push", "origin", "main")) -ne 0) {
         Write-Host "[ERROR] Failed to push main to origin. Returning to gemini-dev..." -ForegroundColor Red
-        Invoke-Git -Args @("checkout", "gemini-dev") -Quiet | Out-Null
+        Invoke-Git -GitArgs @("checkout", "gemini-dev") -Quiet | Out-Null
         return
     }
 
@@ -168,10 +168,10 @@ try {
     Write-Host "Optional: Enter a version tag to create and push (e.g. v0.1.0), or press Enter to skip:"
     $versionTag = (Read-Host ">").Trim()
     if ($versionTag) {
-        if ((Invoke-Git -Args @("tag", "-a", $versionTag, "-m", $milestoneMsg)) -ne 0) {
+        if ((Invoke-Git -GitArgs @("tag", "-a", $versionTag, "-m", $milestoneMsg)) -ne 0) {
             Write-Host "[WARNING] Could not create tag '$versionTag'. Continuing..." -ForegroundColor Yellow
         } else {
-            if ((Invoke-Git -Args @("push", "origin", $versionTag)) -ne 0) {
+            if ((Invoke-Git -GitArgs @("push", "origin", $versionTag)) -ne 0) {
                 Write-Host "[WARNING] Tag '$versionTag' created locally but failed to push to origin." -ForegroundColor Yellow
             } else {
                 Write-Host "  Created and pushed tag '$versionTag'." -ForegroundColor Green
@@ -182,7 +182,7 @@ try {
     # [6/6] Switch cleanly back to gemini-dev
     Write-Host ""
     Write-Host "[6/6] Switching cleanly back to gemini-dev..." -ForegroundColor Cyan
-    if ((Invoke-Git -Args @("checkout", "gemini-dev")) -ne 0) {
+    if ((Invoke-Git -GitArgs @("checkout", "gemini-dev")) -ne 0) {
         Write-Host "[WARNING] Could not switch back to gemini-dev automatically." -ForegroundColor Yellow
     }
 
@@ -199,7 +199,7 @@ try {
 catch {
     Write-Host ""
     Write-Host "[ERROR] Unexpected error: $($_.Exception.Message)" -ForegroundColor Red
-    Invoke-Git -Args @("checkout", "gemini-dev") -Quiet | Out-Null
+    Invoke-Git -GitArgs @("checkout", "gemini-dev") -Quiet | Out-Null
 }
 finally {
     Write-Host ""
