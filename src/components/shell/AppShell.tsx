@@ -1,0 +1,55 @@
+import { ReactNode } from 'react';
+import { NORDIC } from '../../theme/nordic';
+import { NavSectionId, UserProfile } from '../../types/domain';
+import { NavRail } from './NavRail';
+import { TopHeader } from './TopHeader';
+
+interface AppShellProps {
+  activeSection: NavSectionId;
+  navExpanded: boolean;
+  crumbParent: string;
+  crumbCurrent: string;
+  profile: UserProfile;
+  onToggleNav: () => void;
+  onSelectSection: (section: NavSectionId) => void;
+  children: ReactNode;
+}
+
+export function AppShell({
+  activeSection,
+  navExpanded,
+  crumbParent,
+  crumbCurrent,
+  profile,
+  onToggleNav,
+  onSelectSection,
+  children,
+}: AppShellProps) {
+  return (
+    <div
+      className={`h-screen w-screen overflow-hidden flex select-none antialiased text-[#0F172A] ${NORDIC.shellBg}`}
+    >
+      <NavRail
+        activeSection={activeSection}
+        expanded={navExpanded}
+        onToggleExpand={onToggleNav}
+        onSelectSection={onSelectSection}
+      />
+
+      <div className="relative z-10 flex-1 min-w-0 h-full flex flex-col overflow-hidden">
+        <TopHeader
+          crumbParent={crumbParent}
+          crumbCurrent={crumbCurrent}
+          profile={profile}
+          onNavigate={onSelectSection}
+        />
+
+        <main
+          className={`flex-1 min-h-0 w-full flex overflow-hidden ${NORDIC.workspaceWrap}`}
+        >
+          {children}
+        </main>
+      </div>
+    </div>
+  );
+}
