@@ -1,6 +1,7 @@
 export type NavSectionId =
   | 'home'
   | 'courses'
+  | 'studio'
   | 'consolidation'
   | 'shop'
   | 'profile'
@@ -11,6 +12,10 @@ export type AnimationIntensity = 'full' | 'reduced' | 'minimal';
 export type LessonStatus = 'draft' | 'ready' | 'in_progress' | 'completed';
 
 export type AssetKind = 'document' | 'slides' | 'past_paper' | 'image' | 'notes';
+
+export type AiTier = 'cli' | 'byok' | 'local' | 'mock';
+export type TtsProviderId = 'web_speech' | 'local_kokoro' | 'openai_tts';
+export type SttProviderId = 'web_speech' | 'local_whisper' | 'openai_stt';
 
 export interface AvatarConfig {
   skin: string;
@@ -43,17 +48,56 @@ export interface UserProfile {
 }
 
 export interface AppSettings {
-  aiTier: string;
+  aiTier: AiTier;
   aiProviderId: string;
   aiConfigJson: string;
   mcpEnabled: boolean;
-  ttsProvider: string;
+  ttsProvider: TtsProviderId;
   ttsVoiceId: string;
   ttsSpeed: number;
-  sttProvider: string;
+  sttProvider: SttProviderId;
   sfxMuted: boolean;
   sfxVolume: number;
   animationIntensity: AnimationIntensity;
+}
+
+export interface AiProviderConfig {
+  claudeCliPath: string;
+  codexCliPath: string;
+  customCliPath: string;
+  customCliArgsTemplate: string;
+  byokVendor: 'openai' | 'anthropic' | 'gemini' | 'openrouter' | 'custom_openai';
+  byokModel: string;
+  byokBaseUrl: string;
+  localRuntime: 'ollama' | 'lm_studio' | 'custom';
+  localBaseUrl: string;
+  localModel: string;
+  localTtsUrl: string;
+  localSttUrl: string;
+}
+
+export const DEFAULT_AI_PROVIDER_CONFIG: AiProviderConfig = {
+  claudeCliPath: 'claude',
+  codexCliPath: 'codex',
+  customCliPath: '',
+  customCliArgsTemplate: '--prompt-file {prompt_file} --schema-file {schema_file}',
+  byokVendor: 'openai',
+  byokModel: 'gpt-4.1-mini',
+  byokBaseUrl: '',
+  localRuntime: 'ollama',
+  localBaseUrl: 'http://localhost:11434/v1',
+  localModel: 'qwen2.5:14b',
+  localTtsUrl: 'http://127.0.0.1:8880/v1/audio/speech',
+  localSttUrl: 'http://127.0.0.1:8080/v1/audio/transcriptions',
+};
+
+export function parseAiProviderConfig(raw: string): AiProviderConfig {
+  try {
+    const parsed = JSON.parse(raw) as Partial<AiProviderConfig>;
+    return { ...DEFAULT_AI_PROVIDER_CONFIG, ...parsed };
+  } catch {
+    return { ...DEFAULT_AI_PROVIDER_CONFIG };
+  }
 }
 
 export interface WorkspaceCounts {
@@ -76,6 +120,17 @@ export interface UpdatePreferencesInput {
   sfxMuted?: boolean;
   sfxVolume?: number;
   animationIntensity?: AnimationIntensity;
+}
+
+export interface UpdateAiVoiceSettingsInput {
+  aiTier?: AiTier;
+  aiProviderId?: string;
+  aiConfigJson?: string;
+  mcpEnabled?: boolean;
+  ttsProvider?: TtsProviderId;
+  ttsVoiceId?: string;
+  ttsSpeed?: number;
+  sttProvider?: SttProviderId;
 }
 
 // ============================================================================
@@ -123,6 +178,29 @@ export interface LessonRecord {
   lessonAssetCount: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface SlideReference {
+  kind: 'vault_asset' | 'external_url';
+  label: string;
+  assetId?: string;
+  pageNumber?: number;
+  url?: string;
+}
+
+export interface AnimatedSlide {
+  title: string;
+  steps: string[];
+  diagramCaption?: string;
+  narrationScript: string;
+  references?: SlideReference[];
+}
+
+export interface QuestionBankItem {
+  prompt: string;
+  marks: number;
+  sourceLabel?: string;
+  criteria: string[];
 }
 
 export interface ConceptRecord {
@@ -241,6 +319,79 @@ export interface ImportArchiveResult {
   lessonsImported: number;
   conceptsImported: number;
   assetsImported: number;
+}
+
+// ============================================================================
+// MILESTONE 3 — AI PROVIDERS, MCP, LESSON BUILDER & VOICE
+// ============================================================================
+
+export interface CliToolStatus {
+  id: string;
+  name: string;
+  commandDisplay: string;
+  installed: boolean;
+  resolvedPath: string | null;
+  version: string | null;
+  installHint: string;
+}
+
+export interface ProviderHealth {
+  ok: boolean;
+  providerId: string;
+  latencyMs: number;
+  summary: string;
+  detail: string | null;
+}
+
+export interface LocalModelDiscovery {
+  reachable: boolean;
+  baseUrl: string;
+  models: string[];
+  error: string | null;
+}
+
+export interface KeySlotStatus {
+  slot: string;
+  configured: boolean;
+  maskedPreview: string | null;
+}
+
+export interface McpServerStatus {
+  running: boolean;
+  endpointUrl: string | null;
+  tools: string[];
+}
+
+export interface GenerateLessonInput {
+  courseId: string;
+  topicId?: string | null;
+  lessonId?: string | null;
+  lessonTitle: string;
+  customPrompt: string;
+  examCalibration?: string;
+  conceptCount?: number;
+  selectedAssetIds?: string[];
+}
+
+export interface GeneratedLessonResult {
+  lesson: LessonRecord;
+  concepts: ConceptRecord[];
+  providerId: string;
+  usedMcp: boolean;
+  summary: string;
+  contextAssetsUsed: number;
+}
+
+export interface SynthesizeTtsResult {
+  useWebSpeech: boolean;
+  audioBase64: string | null;
+  mimeType: string;
+  cachedRelativePath: string | null;
+}
+
+export interface TranscribeSttResult {
+  transcript: string;
+  provider: string;
 }
 
 export const DEFAULT_AVATAR_CONFIG: AvatarConfig = {

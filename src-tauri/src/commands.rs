@@ -1,6 +1,15 @@
 use std::path::Path;
+use std::sync::Arc;
 use tauri::State;
 
+use crate::ai::cli_bridge::detect_cli_tools;
+use crate::ai::http_providers::{discover_local_models, LocalModelDiscovery};
+use crate::ai::lesson_builder::{
+    run_autonomous_lesson_builder, GenerateLessonInput, GeneratedLessonResult,
+};
+use crate::ai::mcp_server::{EmbeddedMcpManager, McpServerStatus};
+use crate::ai::secrets::{delete_api_key, list_key_statuses, set_api_key, KeySlotStatus};
+use crate::ai::{resolve_provider, AiProviderConfig, CliToolStatus, ProviderHealth};
 use crate::archive;
 use crate::db::Database;
 use crate::error::AppResult;
@@ -8,38 +17,179 @@ use crate::models::{
     AddContextAssetBytesInput, AddContextAssetPathInput, BootstrapState, ConceptRecord,
     ContextAssetPreview, ContextAssetRecord, CourseDetail, CourseSummary, CreateConceptInput,
     CreateCourseInput, CreateLessonInput, CreateTopicInput, ImportArchiveResult, LessonRecord,
-    ReorderLessonsInput, TopicRecord, UpdateConceptInput, UpdateContextAssetKindInput,
-    UpdateCourseInput, UpdateLessonInput, UpdatePreferencesInput, UpdateTopicInput,
+    ReorderLessonsInput, TopicRecord, UpdateAiVoiceSettingsInput, UpdateConceptInput,
+    UpdateContextAssetKindInput, UpdateCourseInput, UpdateLessonInput, UpdatePreferencesInput,
+    UpdateTopicInput,
+};
+use crate::voice::{
+    synthesize_tts, transcribe_stt, SynthesizeTtsInput, SynthesizeTtsResult, TranscribeSttInput,
+    TranscribeSttResult,
 };
 
 #[tauri::command]
-pub fn get_bootstrap_state(db: State<'_, Database>) -> AppResult<BootstrapState> {
+pub fn get_bootstrap_state(db: State<'_, Arc<Database>>) -> AppResult<BootstrapState> {
     db.get_bootstrap_state()
 }
 
 #[tauri::command]
 pub fn update_user_preferences(
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
     input: UpdatePreferencesInput,
 ) -> AppResult<BootstrapState> {
     db.update_preferences(input)
 }
 
+#[tauri::command]
+pub async fn update_ai_voice_settings(
+    db: State<'_, Arc<Database>>,
+    mcp: State<'_, EmbeddedMcpManager>,
+    input: UpdateAiVoiceSettingsInput,
+) -> AppResult<BootstrapState> {
+    let mcp_toggle = input.mcp_enabled;
+    let state = db.update_ai_voice_settings(input)?;
+    if let Some(enabled) = mcp_toggle {
+        if enabled {
+            let _ = mcp.ensure_started().await;
+        } else {
+            mcp.stop().await;
+        }
+    }
+    Ok(state)
+}
+
+// --- AI Providers, Keyring, Local Discovery & Embedded MCP ---
+
+#[tauri::command]
+pub async fn detect_cli_providers(db: State<'_, Arc<Database>>) -> AppResult<Vec<CliToolStatus>> {
+    let bootstrap = db.get_bootstrap_state()?;
+    let cfg = AiProviderConfig::from_json_str(&bootstrap.settings.ai_config_json);
+    Ok(detect_cli_tools(&cfg).await)
+}
+
+#[tauri::command]
+pub async fn test_ai_provider_connection(
+    db: State<'_, Arc<Database>>,
+    provider_id: Option<String>,
+) -> AppResult<ProviderHealth> {
+    let bootstrap = db.get_bootstrap_state()?;
+    let cfg = AiProviderConfig::from_json_str(&bootstrap.settings.ai_config_json);
+    let target = provider_id.unwrap_or(bootstrap.settings.ai_provider_id);
+    let provider = resolve_provider(&target, &cfg);
+    provider.health_check().await
+}
+
+#[tauri::command]
+pub async fn discover_local_runtime_models(base_url: String) -> AppResult<LocalModelDiscovery> {
+    Ok(discover_local_models(&base_url).await)
+}
+
+#[tauri::command]
+pub fn list_api_key_statuses() -> AppResult<Vec<KeySlotStatus>> {
+    Ok(list_key_statuses())
+}
+
+#[tauri::command]
+pub fn save_api_key_secret(slot: String, secret: String) -> AppResult<Vec<KeySlotStatus>> {
+    set_api_key(&slot, &secret)?;
+    Ok(list_key_statuses())
+}
+
+#[tauri::command]
+pub fn remove_api_key_secret(slot: String) -> AppResult<Vec<KeySlotStatus>> {
+    delete_api_key(&slot)?;
+    Ok(list_key_statuses())
+}
+
+#[tauri::command]
+pub async fn get_mcp_server_status(
+    mcp: State<'_, EmbeddedMcpManager>,
+) -> AppResult<McpServerStatus> {
+    Ok(mcp.status().await)
+}
+
+#[tauri::command]
+pub async fn toggle_mcp_server(
+    db: State<'_, Arc<Database>>,
+    mcp: State<'_, EmbeddedMcpManager>,
+    enabled: bool,
+) -> AppResult<McpServerStatus> {
+    db.update_ai_voice_settings(UpdateAiVoiceSettingsInput {
+        ai_tier: None,
+        ai_provider_id: None,
+        ai_config_json: None,
+        mcp_enabled: Some(enabled),
+        tts_provider: None,
+        tts_voice_id: None,
+        tts_speed: None,
+        stt_provider: None,
+    })?;
+    if enabled {
+        mcp.ensure_started().await?;
+    } else {
+        mcp.stop().await;
+    }
+    Ok(mcp.status().await)
+}
+
+// --- Autonomous Lesson Builder ---
+
+#[tauri::command]
+pub async fn generate_lesson_autonomously(
+    db: State<'_, Arc<Database>>,
+    mcp: State<'_, EmbeddedMcpManager>,
+    input: GenerateLessonInput,
+) -> AppResult<GeneratedLessonResult> {
+    run_autonomous_lesson_builder(&db, &mcp, input).await
+}
+
+// --- Voice (TTS & STT) ---
+
+#[tauri::command]
+pub async fn synthesize_tts_audio(
+    db: State<'_, Arc<Database>>,
+    input: SynthesizeTtsInput,
+) -> AppResult<SynthesizeTtsResult> {
+    let bootstrap = db.get_bootstrap_state()?;
+    let cfg = AiProviderConfig::from_json_str(&bootstrap.settings.ai_config_json);
+    synthesize_tts(
+        db.app_data_dir(),
+        &cfg,
+        &bootstrap.settings.tts_provider,
+        &bootstrap.settings.tts_voice_id,
+        bootstrap.settings.tts_speed,
+        input,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn transcribe_stt_audio(
+    db: State<'_, Arc<Database>>,
+    input: TranscribeSttInput,
+) -> AppResult<TranscribeSttResult> {
+    let bootstrap = db.get_bootstrap_state()?;
+    let cfg = AiProviderConfig::from_json_str(&bootstrap.settings.ai_config_json);
+    transcribe_stt(&cfg, &bootstrap.settings.stt_provider, input).await
+}
+
 // --- Courses ---
 
 #[tauri::command]
-pub fn list_courses(db: State<'_, Database>) -> AppResult<Vec<CourseSummary>> {
+pub fn list_courses(db: State<'_, Arc<Database>>) -> AppResult<Vec<CourseSummary>> {
     db.list_courses()
 }
 
 #[tauri::command]
-pub fn get_course_detail(db: State<'_, Database>, course_id: String) -> AppResult<CourseDetail> {
+pub fn get_course_detail(
+    db: State<'_, Arc<Database>>,
+    course_id: String,
+) -> AppResult<CourseDetail> {
     db.get_course_detail(&course_id)
 }
 
 #[tauri::command]
 pub fn create_course(
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
     input: CreateCourseInput,
 ) -> AppResult<CourseSummary> {
     db.create_course(input)
@@ -47,54 +197,66 @@ pub fn create_course(
 
 #[tauri::command]
 pub fn update_course(
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
     input: UpdateCourseInput,
 ) -> AppResult<CourseSummary> {
     db.update_course(input)
 }
 
 #[tauri::command]
-pub fn delete_course(db: State<'_, Database>, course_id: String) -> AppResult<()> {
+pub fn delete_course(db: State<'_, Arc<Database>>, course_id: String) -> AppResult<()> {
     db.delete_course(&course_id)
 }
 
 // --- Topics ---
 
 #[tauri::command]
-pub fn create_topic(db: State<'_, Database>, input: CreateTopicInput) -> AppResult<TopicRecord> {
+pub fn create_topic(
+    db: State<'_, Arc<Database>>,
+    input: CreateTopicInput,
+) -> AppResult<TopicRecord> {
     db.create_topic(input)
 }
 
 #[tauri::command]
-pub fn update_topic(db: State<'_, Database>, input: UpdateTopicInput) -> AppResult<TopicRecord> {
+pub fn update_topic(
+    db: State<'_, Arc<Database>>,
+    input: UpdateTopicInput,
+) -> AppResult<TopicRecord> {
     db.update_topic(input)
 }
 
 #[tauri::command]
-pub fn delete_topic(db: State<'_, Database>, topic_id: String) -> AppResult<()> {
+pub fn delete_topic(db: State<'_, Arc<Database>>, topic_id: String) -> AppResult<()> {
     db.delete_topic(&topic_id)
 }
 
 // --- Lessons ---
 
 #[tauri::command]
-pub fn create_lesson(db: State<'_, Database>, input: CreateLessonInput) -> AppResult<LessonRecord> {
+pub fn create_lesson(
+    db: State<'_, Arc<Database>>,
+    input: CreateLessonInput,
+) -> AppResult<LessonRecord> {
     db.create_lesson(input)
 }
 
 #[tauri::command]
-pub fn update_lesson(db: State<'_, Database>, input: UpdateLessonInput) -> AppResult<LessonRecord> {
+pub fn update_lesson(
+    db: State<'_, Arc<Database>>,
+    input: UpdateLessonInput,
+) -> AppResult<LessonRecord> {
     db.update_lesson(input)
 }
 
 #[tauri::command]
-pub fn delete_lesson(db: State<'_, Database>, lesson_id: String) -> AppResult<()> {
+pub fn delete_lesson(db: State<'_, Arc<Database>>, lesson_id: String) -> AppResult<()> {
     db.delete_lesson(&lesson_id)
 }
 
 #[tauri::command]
 pub fn reorder_lessons(
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
     input: ReorderLessonsInput,
 ) -> AppResult<Vec<LessonRecord>> {
     db.reorder_lessons(input)
@@ -103,13 +265,16 @@ pub fn reorder_lessons(
 // --- Concepts ---
 
 #[tauri::command]
-pub fn list_concepts(db: State<'_, Database>, lesson_id: String) -> AppResult<Vec<ConceptRecord>> {
+pub fn list_concepts(
+    db: State<'_, Arc<Database>>,
+    lesson_id: String,
+) -> AppResult<Vec<ConceptRecord>> {
     db.list_concepts(&lesson_id)
 }
 
 #[tauri::command]
 pub fn create_concept(
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
     input: CreateConceptInput,
 ) -> AppResult<ConceptRecord> {
     db.create_concept(input)
@@ -117,14 +282,14 @@ pub fn create_concept(
 
 #[tauri::command]
 pub fn update_concept(
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
     input: UpdateConceptInput,
 ) -> AppResult<ConceptRecord> {
     db.update_concept(input)
 }
 
 #[tauri::command]
-pub fn delete_concept(db: State<'_, Database>, concept_id: String) -> AppResult<()> {
+pub fn delete_concept(db: State<'_, Arc<Database>>, concept_id: String) -> AppResult<()> {
     db.delete_concept(&concept_id)
 }
 
@@ -132,7 +297,7 @@ pub fn delete_concept(db: State<'_, Database>, concept_id: String) -> AppResult<
 
 #[tauri::command]
 pub fn add_context_asset_path(
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
     input: AddContextAssetPathInput,
 ) -> AppResult<ContextAssetRecord> {
     db.add_context_asset_path(input)
@@ -140,7 +305,7 @@ pub fn add_context_asset_path(
 
 #[tauri::command]
 pub fn add_context_asset_bytes(
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
     input: AddContextAssetBytesInput,
 ) -> AppResult<ContextAssetRecord> {
     db.add_context_asset_bytes(input)
@@ -148,7 +313,7 @@ pub fn add_context_asset_bytes(
 
 #[tauri::command]
 pub fn list_context_assets(
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
     course_id: String,
     lesson_id: Option<String>,
     include_course_level: Option<bool>,
@@ -162,7 +327,7 @@ pub fn list_context_assets(
 
 #[tauri::command]
 pub fn get_context_asset_preview(
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
     asset_id: String,
 ) -> AppResult<ContextAssetPreview> {
     db.get_context_asset_preview(&asset_id)
@@ -170,14 +335,14 @@ pub fn get_context_asset_preview(
 
 #[tauri::command]
 pub fn update_context_asset_kind(
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
     input: UpdateContextAssetKindInput,
 ) -> AppResult<ContextAssetRecord> {
     db.update_context_asset_kind(input)
 }
 
 #[tauri::command]
-pub fn delete_context_asset(db: State<'_, Database>, asset_id: String) -> AppResult<()> {
+pub fn delete_context_asset(db: State<'_, Arc<Database>>, asset_id: String) -> AppResult<()> {
     db.delete_context_asset(&asset_id)
 }
 
@@ -185,7 +350,7 @@ pub fn delete_context_asset(db: State<'_, Database>, asset_id: String) -> AppRes
 
 #[tauri::command]
 pub fn export_course_archive(
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
     course_id: String,
     dest_path: String,
 ) -> AppResult<String> {
@@ -194,7 +359,7 @@ pub fn export_course_archive(
 
 #[tauri::command]
 pub fn export_lesson_archive(
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
     lesson_id: String,
     dest_path: String,
 ) -> AppResult<String> {
@@ -203,7 +368,7 @@ pub fn export_lesson_archive(
 
 #[tauri::command]
 pub fn import_explainee_archive_path(
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
     archive_path: String,
     target_course_id: Option<String>,
 ) -> AppResult<ImportArchiveResult> {
@@ -212,7 +377,7 @@ pub fn import_explainee_archive_path(
 
 #[tauri::command]
 pub fn import_explainee_archive_bytes(
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
     bytes: Vec<u8>,
     target_course_id: Option<String>,
 ) -> AppResult<ImportArchiveResult> {

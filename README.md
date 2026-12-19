@@ -20,7 +20,7 @@
 
 - [x] **Milestone 1 — Foundation & Nordic Native Shell:** Tauri v2 + React/TS/Tailwind scaffold, SQLite WAL migrations, Web Audio SFX engine, layered 2D SVG avatar, anchored-burger collapsible left nav rail, and `merge-milestone.cmd`.
 - [x] **Milestone 2 — Course Library, Context Vault & `.explainee` Portability:** Full Course / optional Topic / Lesson / Concept CRUD, PDF/PPTX/DOCX/Markdown/Image Context Vault ingestion, and `.explainee` ZIP export/import.
-- [ ] **Milestone 3 — Pluggable AI (CLI-First + Embedded MCP), TTS/STT & Lesson Studio**
+- [x] **Milestone 3 — Pluggable AI (CLI-First + Embedded MCP), TTS/STT & Lesson Studio:** Tier 1 Subscription CLI Bridges (Claude Code, Codex, Custom) + localhost Bearer-authenticated Embedded MCP Server with Structured-JSON fallback, Tier 2 BYOK APIs (OS Keyring), Tier 3 Local Hardware Models (Ollama/LM Studio discovery), Voice TTS/STT, and AI + Manual Lesson Studio.
 - [ ] **Milestone 4 — Interleaved Lesson Engine, Animated Slide Player & Dual-Agent Teaching Arena**
 - [ ] **Milestone 5 — Consolidation (FSRS Spaced Repetition)**
 - [ ] **Milestone 6 — Gamification, Chests, Gem Shop & 2D Character Creator**
@@ -45,6 +45,8 @@ npm install
 npm run dev
 
 # Run the native Tauri v2 desktop application
+# (Windows note: if you just installed Rust, open a new PowerShell window first or run:
+#  $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH")
 npm run tauri dev
 
 # Typecheck & build frontend

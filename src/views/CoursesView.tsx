@@ -18,6 +18,7 @@ import {
   Plus,
   Trash2,
   Upload,
+  Wand2,
   X,
 } from 'lucide-react';
 import { sfx } from '../audio/sfx';
@@ -62,6 +63,7 @@ import {
 interface CoursesViewProps {
   initialCourseId: string | null;
   onActiveCourseChange: (courseTitle: string | null) => void;
+  onOpenStudio: (courseId: string, lessonId: string | null) => void;
   onDataMutated: () => void;
 }
 
@@ -82,6 +84,7 @@ const ASSET_KIND_LABELS: Record<AssetKind, string> = {
 export function CoursesView({
   initialCourseId,
   onActiveCourseChange,
+  onOpenStudio,
   onDataMutated,
 }: CoursesViewProps) {
   const [courses, setCourses] = useState<CourseSummary[]>([]);
@@ -613,6 +616,17 @@ export function CoursesView({
           <button
             type="button"
             onClick={() => {
+              sfx.play('nav_switch');
+              onOpenStudio(lesson.courseId, lesson.id);
+            }}
+            className={`h-7 px-2 text-[11px] font-medium cursor-pointer ${NORDIC.ghostBtn}`}
+            title="Open lesson in Lesson Studio (AI Builder & Manual Editor)"
+          >
+            Studio
+          </button>
+          <button
+            type="button"
+            onClick={() => {
               sfx.play('ui_click');
               setSelectedLessonId(isSelected ? null : lesson.id);
             }}
@@ -911,10 +925,22 @@ export function CoursesView({
                 <button
                   type="button"
                   onClick={() => {
+                    sfx.play('nav_switch');
+                    onOpenStudio(detail.course.id, null);
+                  }}
+                  className={`h-7 px-2.5 inline-flex items-center gap-1 text-[12px] font-semibold cursor-pointer ${NORDIC.primaryBtn}`}
+                  title="Open AI Lesson Studio"
+                >
+                  <Wand2 className="w-3.5 h-3.5" />
+                  <span>Studio</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
                     sfx.play('ui_click');
                     setCreatingLessonForTopic('none');
                   }}
-                  className={`h-7 px-2.5 inline-flex items-center gap-1 text-[12px] font-semibold cursor-pointer ${NORDIC.primaryBtn}`}
+                  className={`h-7 px-2 inline-flex items-center gap-1 text-[12px] font-medium cursor-pointer ${NORDIC.secondaryBtn}`}
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Lesson</span>

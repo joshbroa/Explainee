@@ -10,8 +10,9 @@ import {
 } from './types/domain';
 import { CoursesView } from './views/CoursesView';
 import { HomeView } from './views/HomeView';
+import { LessonStudioView } from './views/LessonStudioView';
 import { SectionStubView } from './views/SectionStubView';
-import { SettingsFoundationView } from './views/SettingsFoundationView';
+import { SettingsHubView } from './views/SettingsHubView';
 
 const SECTION_META: Record<
   NavSectionId,
@@ -19,10 +20,11 @@ const SECTION_META: Record<
 > = {
   home: { crumbParent: 'Explainee', crumbCurrent: 'Home Dashboard' },
   courses: { crumbParent: 'Courses', crumbCurrent: 'Library & Context Vault' },
+  studio: { crumbParent: 'Courses', crumbCurrent: 'Lesson Studio' },
   consolidation: { crumbParent: 'Spaced Repetition', crumbCurrent: 'Consolidation Hub' },
   shop: { crumbParent: 'Rewards', crumbCurrent: 'Gem Shop & Agent Roster' },
   profile: { crumbParent: 'Learner', crumbCurrent: 'Character Creator & Stats' },
-  settings: { crumbParent: 'Preferences', crumbCurrent: 'Settings' },
+  settings: { crumbParent: 'Preferences', crumbCurrent: 'AI Provider Hub' },
 };
 
 export default function App() {
@@ -31,6 +33,7 @@ export default function App() {
   const [bootstrap, setBootstrap] = useState<BootstrapState | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
+  const [studioLessonId, setStudioLessonId] = useState<string | null>(null);
   const [activeCourseTitle, setActiveCourseTitle] = useState<string | null>(null);
 
   const refreshBootstrap = useCallback(async () => {
@@ -68,6 +71,12 @@ export default function App() {
     setActiveSection('courses');
   };
 
+  const handleOpenStudio = (courseId: string, lessonId: string | null) => {
+    setSelectedCourseId(courseId);
+    setStudioLessonId(lessonId);
+    setActiveSection('studio');
+  };
+
   if (loadError) {
     return (
       <div className="h-screen w-screen overflow-hidden flex items-center justify-center bg-[#F4F6F9] p-6">
@@ -94,6 +103,10 @@ export default function App() {
   }
 
   const baseMeta = SECTION_META[activeSection];
+  const crumbParent =
+    activeSection === 'studio' && activeCourseTitle
+      ? activeCourseTitle
+      : baseMeta.crumbParent;
   const crumbCurrent =
     activeSection === 'courses' && activeCourseTitle
       ? activeCourseTitle
@@ -103,7 +116,7 @@ export default function App() {
     <AppShell
       activeSection={activeSection}
       navExpanded={navExpanded}
-      crumbParent={baseMeta.crumbParent}
+      crumbParent={crumbParent}
       crumbCurrent={crumbCurrent}
       profile={bootstrap.profile}
       onToggleNav={() => setNavExpanded((prev) => !prev)}
@@ -121,6 +134,17 @@ export default function App() {
         <CoursesView
           initialCourseId={selectedCourseId}
           onActiveCourseChange={setActiveCourseTitle}
+          onOpenStudio={handleOpenStudio}
+          onDataMutated={() => void refreshBootstrap()}
+        />
+      )}
+
+      {activeSection === 'studio' && selectedCourseId && (
+        <LessonStudioView
+          courseId={selectedCourseId}
+          initialLessonId={studioLessonId}
+          settings={bootstrap.settings}
+          onBackToCourse={() => setActiveSection('courses')}
           onDataMutated={() => void refreshBootstrap()}
         />
       )}
@@ -171,8 +195,9 @@ export default function App() {
       )}
 
       {activeSection === 'settings' && (
-        <SettingsFoundationView
+        <SettingsHubView
           bootstrap={bootstrap}
+          onBootstrapChange={setBootstrap}
           onUpdatePreferences={handleUpdatePreferences}
         />
       )}

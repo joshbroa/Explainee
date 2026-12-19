@@ -1,12 +1,16 @@
+mod ai;
 mod archive;
 mod commands;
 mod db;
 mod error;
 mod ingestion;
 mod models;
+mod voice;
 
+use std::sync::Arc;
 use tauri::Manager;
 
+use crate::ai::mcp_server::EmbeddedMcpManager;
 use crate::db::Database;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -26,15 +30,31 @@ pub fn run() {
             std::fs::create_dir_all(app_data_dir.join("audio_cache"))?;
 
             let db_path = app_data_dir.join("explainee.db");
-            let database = Database::open(app_data_dir, db_path)
-                .map_err(|e| format!("Failed to initialize Explainee SQLite database: {e}"))?;
+            let database = Arc::new(
+                Database::open(app_data_dir, db_path)
+                    .map_err(|e| format!("Failed to initialize Explainee SQLite database: {e}"))?,
+            );
 
+            let mcp_manager = EmbeddedMcpManager::new(Arc::clone(&database));
             app.manage(database);
+            app.manage(mcp_manager);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_bootstrap_state,
             commands::update_user_preferences,
+            commands::update_ai_voice_settings,
+            commands::detect_cli_providers,
+            commands::test_ai_provider_connection,
+            commands::discover_local_runtime_models,
+            commands::list_api_key_statuses,
+            commands::save_api_key_secret,
+            commands::remove_api_key_secret,
+            commands::get_mcp_server_status,
+            commands::toggle_mcp_server,
+            commands::generate_lesson_autonomously,
+            commands::synthesize_tts_audio,
+            commands::transcribe_stt_audio,
             commands::list_courses,
             commands::get_course_detail,
             commands::create_course,
