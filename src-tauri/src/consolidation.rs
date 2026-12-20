@@ -130,13 +130,19 @@ pub struct ConsolidationItemView {
     pub fsrs_outcome: Option<FsrsOutcome>,
 }
 
+fn default_channel() -> String {
+    "student".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConsolidationMessage {
     pub id: String,
     pub item_index: usize,
     pub concept_id: String,
-    pub sender_role: String, // "student" | "user"
+    #[serde(default = "default_channel")]
+    pub channel: String,     // "student" | "mentor"
+    pub sender_role: String, // "student" | "mentor" | "user"
     pub content: String,
     pub has_whiteboard: bool,
     #[serde(default)]
@@ -196,6 +202,15 @@ pub struct SubmitConsolidationAnswerInput {
     pub whiteboard_png_base64: Option<String>,
     pub whiteboard_strokes_json: Option<String>,
     pub timer_gems_available: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendConsolidationMentorMessageInput {
+    pub session_id: String,
+    pub user_text: String,
+    pub whiteboard_png_base64: Option<String>,
+    pub whiteboard_strokes_json: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -755,10 +770,12 @@ Return strictly valid JSON matching the schema.";
     }
 
     let first = &items[0];
-    let opening_msg = ConsolidationMessage {
+    let now_iso = Utc::now().to_rfc3339();
+    let opening_student = ConsolidationMessage {
         id: Uuid::new_v4().to_string(),
         item_index: 0,
         concept_id: first.concept_id.clone(),
+        channel: "student".into(),
         sender_role: "student".into(),
         content: first.question_prompt.clone(),
         has_whiteboard: false,
@@ -773,12 +790,36 @@ Return strictly valid JSON matching the schema.";
         evaluation: None,
         fsrs_outcome: None,
         gems_awarded: 0,
-        created_at: Utc::now().to_rfc3339(),
+        created_at: now_iso.clone(),
+    };
+    let opening_mentor = ConsolidationMessage {
+        id: Uuid::new_v4().to_string(),
+        item_index: 0,
+        concept_id: first.concept_id.clone(),
+        channel: "mentor".into(),
+        sender_role: "mentor".into(),
+        content: format!(
+            "Active recall on '{}': explain the mechanism clearly in your own words without notes. Message or speak to me anytime if you need a spoiler-free Socratic nudge.",
+            first.concept_title
+        ),
+        has_whiteboard: false,
+        whiteboard_snapshot_path: None,
+        whiteboard_preview_data_url: None,
+        whiteboard_strokes_json: None,
+        chess_rating: None,
+        marks_awarded: None,
+        marks_total: None,
+        marks_label: None,
+        source_label: None,
+        evaluation: None,
+        fsrs_outcome: None,
+        gems_awarded: 0,
+        created_at: now_iso,
     };
 
     // Cancel any existing active consolidation session cleanly before creating a new sprint
     db.cancel_all_active_consolidation_sessions()?;
-    let session_id = db.create_consolidation_session(&items, &[opening_msg])?;
+    let session_id = db.create_consolidation_session(&items, &[opening_student, opening_mentor])?;
     db.get_consolidation_session_view(&session_id)
 }
 
@@ -881,11 +922,15 @@ pub async fn submit_consolidation_answer(
                 .collect::<Vec<_>>()
                 .join("\n");
 
-            let sys = "You are Explainee's FSRS Active Recall Evaluator (fair, non-pedantic examiner + peer student responder). \
-Grade the learner's recall answer (and whiteboard sketch via Read if attached) against the mark scheme. \
-NEVER rate a partial-credit answer as `blunder` — reserve `blunder` strictly for 0-mark wrong/nonsensical answers. \
-SPOILER RULE: NEVER reveal or quote ANY uncleared mark-scheme criterion or exact formula in `rationale` or `studentFollowUp`! \
-WRAP-UP RULE: If all criteria are cleared after this turn, thank the learner warmly in 1-2 short sentences with ZERO new questions so they can advance to the next recall card.";
+            let sys = "You produce TWO COMPLETELY SEPARATE outputs for Explainee's Dual-Agent Teaching Arena:\n\
+1. COACH VERA (Teaching Mentor & Marker -> `newlyClearedIndices`, `concise`, `misconception`, `suggestedRating`, `rationale`):\n\
+   - Fairly and non-pedantically grade the learner's explanation (and attached whiteboard PNG via Read if provided) against the mark scheme.\n\
+   - NEVER rate a partial-credit answer as `blunder` — reserve `blunder` strictly for 0-mark wrong/nonsensical answers.\n\
+   - In `rationale`, NEVER reveal or quote ANY uncleared mark-scheme criterion or exact formula.\n\
+2. STUDENT PERSONA (`studentFollowUp`):\n\
+   - Write STRICTLY in-character as a curious classmate/peer student who is LEARNING from the user and has NO knowledge of any mark scheme, marks, or grades!\n\
+   - CRITICAL: `studentFollowUp` MUST NEVER grade the user, NEVER mention marks, points, M1/A1, mark schemes, rubrics, or say examiner phrases like 'good recall', 'you missed 2 marks', or 'correct answer'.\n\
+   - React naturally like a fellow student: if everything is now clear (all criteria cleared), thank the learner warmly in 1–2 short sentences saying it totally makes sense now and ask ZERO new questions! If something is still unexplained, ask ONE genuine, curious classmate question about the part you still don't get (never revealing the hidden answer).";
 
             let prompt = format!(
                 "ACTIVE RECALL CONCEPT: {}\nQUESTION ({} marks): {}\nALREADY_MASTERED: {}\nMARK SCHEME:\n{}\n\nLEARNER ANSWER:\n{}\nWHITEBOARD_ATTACHED: {}",
@@ -968,7 +1013,7 @@ WRAP-UP RULE: If all criteria are cleared after this turn, thank the learner war
 
     if just_mastered && student_reply.contains('?') {
         student_reply = format!(
-            "Spot on! Your recall of '{}' is sharp — ready for the next card whenever you are.",
+            "Oh, that makes total sense now! Thanks for explaining '{}' so clearly — I think I've got it.",
             item.concept_title
         );
     }
@@ -1046,6 +1091,7 @@ WRAP-UP RULE: If all criteria are cleared after this turn, thank the learner war
         id: user_msg_id,
         item_index: current_idx,
         concept_id: concept_id_clone.clone(),
+        channel: "student".into(),
         sender_role: "user".into(),
         content: trimmed.to_string(),
         has_whiteboard: wb_rel.is_some(),
@@ -1067,8 +1113,193 @@ WRAP-UP RULE: If all criteria are cleared after this turn, thank the learner war
         id: Uuid::new_v4().to_string(),
         item_index: current_idx,
         concept_id: concept_id_clone,
+        channel: "student".into(),
         sender_role: "student".into(),
         content: student_reply,
+        has_whiteboard: false,
+        whiteboard_snapshot_path: None,
+        whiteboard_preview_data_url: None,
+        whiteboard_strokes_json: None,
+        chess_rating: None,
+        marks_awarded: None,
+        marks_total: None,
+        marks_label: None,
+        source_label: None,
+        evaluation: None,
+        fsrs_outcome: None,
+        gems_awarded: 0,
+        created_at: Utc::now().to_rfc3339(),
+    });
+
+    db.save_consolidation_session(
+        &input.session_id,
+        &status,
+        current_idx,
+        &items,
+        &messages,
+        total_gems,
+        total_xp,
+    )?;
+
+    db.get_consolidation_session_view(&input.session_id)
+}
+
+pub async fn send_consolidation_mentor_message(
+    db: &Database,
+    input: SendConsolidationMentorMessageInput,
+) -> AppResult<ConsolidationSessionView> {
+    let trimmed = input.user_text.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::Validation("Message cannot be empty".into()));
+    }
+
+    let (status, current_idx, items, mut messages, total_gems, total_xp) =
+        db.get_consolidation_session_raw(&input.session_id)?;
+    let item = items
+        .get(current_idx)
+        .ok_or_else(|| AppError::Validation("Active recall item not found".into()))?;
+
+    let msg_id = Uuid::new_v4().to_string();
+    let mut wb_rel = None;
+    let mut image_paths = Vec::new();
+    if let Some(ref b64) = input.whiteboard_png_base64 {
+        if !b64.trim().is_empty() {
+            let (rel, full) = save_consolidation_whiteboard(db, &input.session_id, &msg_id, b64)?;
+            wb_rel = Some(rel);
+            image_paths.push(full);
+        }
+    }
+    let wb_strokes = if wb_rel.is_some() {
+        input.whiteboard_strokes_json.clone()
+    } else {
+        None
+    };
+
+    messages.push(ConsolidationMessage {
+        id: msg_id,
+        item_index: current_idx,
+        concept_id: item.concept_id.clone(),
+        channel: "mentor".into(),
+        sender_role: "user".into(),
+        content: trimmed.to_string(),
+        has_whiteboard: wb_rel.is_some(),
+        whiteboard_snapshot_path: wb_rel,
+        whiteboard_preview_data_url: None,
+        whiteboard_strokes_json: wb_strokes,
+        chess_rating: None,
+        marks_awarded: None,
+        marks_total: None,
+        marks_label: None,
+        source_label: None,
+        evaluation: None,
+        fsrs_outcome: None,
+        gems_awarded: 0,
+        created_at: Utc::now().to_rfc3339(),
+    });
+
+    let bootstrap = db.get_bootstrap_state()?;
+    let cfg = AiProviderConfig::from_json_str(&bootstrap.settings.ai_config_json);
+    let provider_id = bootstrap.settings.ai_provider_id.clone();
+
+    let cleared_set: HashSet<usize> = item.cleared_indices.iter().copied().collect();
+    let remaining = item.criteria.len().saturating_sub(cleared_set.len());
+
+    let mentor_history: String = messages
+        .iter()
+        .filter(|m| m.item_index == current_idx && m.channel == "mentor")
+        .rev()
+        .take(8)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .map(|m| {
+            format!(
+                "{}: {}",
+                if m.sender_role == "user" { "LEARNER" } else { "COACH VERA" },
+                m.content
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let hidden_criteria_for_mentor: String = item
+        .criteria
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !cleared_set.contains(i))
+        .map(|(i, c)| format!("- Point {} (HIDDEN — DO NOT REVEAL OR QUOTE): {}", i + 1, c))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mentor_reply = if provider_id == "mock_demo" {
+        if remaining == 0 {
+            "You've already covered every core point on this recall card! Click Next Card whenever you're ready.".into()
+        } else {
+            let turn_count = messages
+                .iter()
+                .filter(|m| m.item_index == current_idx && m.channel == "mentor" && m.sender_role == "user")
+                .count();
+            let hints = [
+                format!(
+                    "Start by listing the key physical quantities involved in '{}' and what changes first — then connect them step by step. ({} point{} remaining.)",
+                    item.concept_title, remaining, if remaining == 1 { "" } else { "s" }
+                ),
+                "Check the exact relationship between the relevant variables and units, then explain the causal condition concisely to your student.".into(),
+                format!(
+                    "Try sketching the setup for '{}' on the whiteboard and stating what condition separates the observed outcome from the opposite case.",
+                    item.concept_title
+                ),
+            ];
+            hints[turn_count % hints.len()].clone()
+        }
+    } else {
+        let provider = resolve_provider(&provider_id, &cfg);
+        let sys = "You are Coach Vera, a warm, genuinely helpful Socratic Teaching Mentor supporting the learner during an FSRS active-recall session. \
+Respond directly to what the learner just asked — NEVER repeat yourself and NEVER brush them off with 'look it up in your data booklet'. \
+HELPFUL SCAFFOLDING RULE: If the learner asks for a forgotten formula or relationship, explicitly name the relevant physical quantities/variables and their meanings or units, and guide them to assemble the relationship themselves without giving away the solved exam answer. \
+ANTI-SPOILER GUARDRAIL: You see the hidden remaining mark-scheme points strictly so you know which direction to nudge toward — NEVER quote them or hand over the final answer directly (2–4 sentences). \
+If a whiteboard image is attached, inspect it via Read and comment specifically on their sketch.";
+
+        let prompt = format!(
+            "RECALL CONCEPT: {}\nSPOILER-FREE GOAL: {}\nREMAINING UNEXPLAINED POINTS ({}):\n{}\n\nRECENT MENTOR CHAT:\n{}\n\nLATEST LEARNER MESSAGE: {}",
+            item.concept_title,
+            item.teaching_goal,
+            remaining,
+            hidden_criteria_for_mentor,
+            mentor_history,
+            trimmed
+        );
+
+        let resp = provider
+            .complete(LlmRequest {
+                system_prompt: sys.into(),
+                messages: vec![LlmMessage {
+                    role: "user".into(),
+                    content: prompt,
+                    image_paths,
+                }],
+                json_schema: None,
+                session_id: None,
+                mcp_config_json: None,
+                max_tokens: Some(360),
+            })
+            .await?;
+
+        if resp.text.trim().is_empty() {
+            return Err(AppError::State(format!(
+                "{provider_id} returned an empty response for Coach Vera."
+            )));
+        }
+        resp.text.trim().to_string()
+    };
+
+    messages.push(ConsolidationMessage {
+        id: Uuid::new_v4().to_string(),
+        item_index: current_idx,
+        concept_id: item.concept_id.clone(),
+        channel: "mentor".into(),
+        sender_role: "mentor".into(),
+        content: mentor_reply,
         has_whiteboard: false,
         whiteboard_snapshot_path: None,
         whiteboard_preview_data_url: None,
@@ -1123,11 +1354,13 @@ pub fn advance_consolidation_item(
     }
 
     let next_item = &items[next_idx];
-    if !messages.iter().any(|m| m.item_index == next_idx) {
+    let now_iso = Utc::now().to_rfc3339();
+    if !messages.iter().any(|m| m.item_index == next_idx && m.channel == "student") {
         messages.push(ConsolidationMessage {
             id: Uuid::new_v4().to_string(),
             item_index: next_idx,
             concept_id: next_item.concept_id.clone(),
+            channel: "student".into(),
             sender_role: "student".into(),
             content: next_item.question_prompt.clone(),
             has_whiteboard: false,
@@ -1142,7 +1375,33 @@ pub fn advance_consolidation_item(
             evaluation: None,
             fsrs_outcome: None,
             gems_awarded: 0,
-            created_at: Utc::now().to_rfc3339(),
+            created_at: now_iso.clone(),
+        });
+    }
+    if !messages.iter().any(|m| m.item_index == next_idx && m.channel == "mentor") {
+        messages.push(ConsolidationMessage {
+            id: Uuid::new_v4().to_string(),
+            item_index: next_idx,
+            concept_id: next_item.concept_id.clone(),
+            channel: "mentor".into(),
+            sender_role: "mentor".into(),
+            content: format!(
+                "Active recall on '{}': explain the mechanism clearly in your own words without notes. Message or speak to me anytime if you need a spoiler-free Socratic nudge.",
+                next_item.concept_title
+            ),
+            has_whiteboard: false,
+            whiteboard_snapshot_path: None,
+            whiteboard_preview_data_url: None,
+            whiteboard_strokes_json: None,
+            chess_rating: None,
+            marks_awarded: None,
+            marks_total: None,
+            marks_label: None,
+            source_label: None,
+            evaluation: None,
+            fsrs_outcome: None,
+            gems_awarded: 0,
+            created_at: now_iso,
         });
     }
 
@@ -1663,7 +1922,30 @@ mod tests {
         .unwrap();
 
         assert_eq!(session.total_items, 1);
-        assert_eq!(session.messages.len(), 1);
+        assert_eq!(session.messages.len(), 2);
+        assert!(session.messages.iter().any(|m| m.channel == "student" && m.sender_role == "student"));
+        assert!(session.messages.iter().any(|m| m.channel == "mentor" && m.sender_role == "mentor"));
+
+        // Ask Coach Vera a question directly during Consolidation
+        let after_mentor = send_consolidation_mentor_message(
+            &db,
+            SendConsolidationMentorMessageInput {
+                session_id: session.session_id.clone(),
+                user_text: "I forgot what quantities relate to superposition — can you nudge me?".into(),
+                whiteboard_png_base64: None,
+                whiteboard_strokes_json: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            after_mentor
+                .messages
+                .iter()
+                .filter(|m| m.channel == "mentor")
+                .count(),
+            3
+        );
 
         // Answer clearly -> earns marks, gems, and records FSRS review
         let after = submit_consolidation_answer(

@@ -543,7 +543,8 @@ export interface ConsolidationMessage {
   id: string;
   itemIndex: number;
   conceptId: string;
-  senderRole: 'student' | 'user';
+  channel?: 'student' | 'mentor';
+  senderRole: 'student' | 'mentor' | 'user';
   content: string;
   hasWhiteboard: boolean;
   whiteboardPreviewDataUrl: string | null;

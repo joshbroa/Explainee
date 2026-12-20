@@ -2143,6 +2143,7 @@ export async function startConsolidationSession(input: {
         id: makeUuid(),
         itemIndex: 0,
         conceptId: first.conceptId,
+        channel: 'student',
         senderRole: 'student',
         content: first.questionPrompt,
         hasWhiteboard: false,
@@ -2153,6 +2154,26 @@ export async function startConsolidationSession(input: {
         marksTotal: first.marks,
         marksLabel: `${first.marks} marks`,
         sourceLabel: first.sourceLabel,
+        evaluation: null,
+        fsrsOutcome: null,
+        gemsAwarded: 0,
+        createdAt: new Date().toISOString(),
+      },
+      {
+        id: makeUuid(),
+        itemIndex: 0,
+        conceptId: first.conceptId,
+        channel: 'mentor',
+        senderRole: 'mentor',
+        content: `Active recall for '${first.conceptTitle}'. Try answering from memory first — message or speak to me anytime if you need a Socratic nudge without spoiling the mark scheme.`,
+        hasWhiteboard: false,
+        whiteboardPreviewDataUrl: null,
+        whiteboardStrokesJson: null,
+        chessRating: null,
+        marksAwarded: null,
+        marksTotal: null,
+        marksLabel: null,
+        sourceLabel: null,
         evaluation: null,
         fsrsOutcome: null,
         gemsAwarded: 0,
@@ -2309,6 +2330,7 @@ export async function submitConsolidationAnswer(input: {
     id: makeUuid(),
     itemIndex: session.currentItemIndex,
     conceptId: item.conceptId,
+    channel: 'student',
     senderRole: 'user',
     content: input.userText.trim(),
     hasWhiteboard: Boolean(input.whiteboardPngBase64),
@@ -2329,11 +2351,94 @@ export async function submitConsolidationAnswer(input: {
     id: makeUuid(),
     itemIndex: session.currentItemIndex,
     conceptId: item.conceptId,
+    channel: 'student',
     senderRole: 'student',
     content:
       remaining === 0
-        ? `Sharp recall on '${item.conceptTitle}'! Ready for the next card whenever you are.`
-        : `Good start — I'm still missing ${remaining} key ${remaining === 1 ? 'piece' : 'pieces'}. Can you pin down the exact link?`,
+        ? `Ooh, that totally clicks now on '${item.conceptTitle}'! Thanks for walking me through it — let me know when you're ready for the next one.`
+        : `That helps a bit, though I'm still hazy on ${remaining === 1 ? 'one last step' : 'a couple of steps'} — could you talk me through the link a little more clearly?`,
+    hasWhiteboard: false,
+    whiteboardPreviewDataUrl: null,
+    whiteboardStrokesJson: null,
+    chessRating: null,
+    marksAwarded: null,
+    marksTotal: null,
+    marksLabel: null,
+    sourceLabel: null,
+    evaluation: null,
+    fsrsOutcome: null,
+    gemsAwarded: 0,
+    createdAt: new Date().toISOString(),
+  });
+
+  writeBrowserConsolidation(session);
+  return toBrowserConsolidationView(session);
+}
+
+export async function sendConsolidationMentorMessage(input: {
+  sessionId: string;
+  userText: string;
+  whiteboardPngBase64?: string | null;
+  whiteboardStrokesJson?: string | null;
+}): Promise<ConsolidationSessionView> {
+  if (isTauriRuntime()) {
+    return invoke<ConsolidationSessionView>('send_consolidation_mentor_message', {
+      input: {
+        sessionId: input.sessionId,
+        userText: input.userText,
+        whiteboardPngBase64: input.whiteboardPngBase64 ?? null,
+        whiteboardStrokesJson: input.whiteboardStrokesJson ?? null,
+      },
+    });
+  }
+
+  const session = readBrowserConsolidation();
+  if (!session || session.sessionId !== input.sessionId) {
+    throw new Error('Consolidation session not found');
+  }
+  const item = session.items[session.currentItemIndex];
+  const remaining = Math.max(0, item.criteria.length - item.clearedIndices.length);
+  const mentorTurns = session.messages.filter(
+    (m) => m.itemIndex === session.currentItemIndex && m.channel === 'mentor' && m.senderRole === 'user',
+  ).length;
+
+  session.messages.push({
+    id: makeUuid(),
+    itemIndex: session.currentItemIndex,
+    conceptId: item.conceptId,
+    channel: 'mentor',
+    senderRole: 'user',
+    content: input.userText.trim(),
+    hasWhiteboard: Boolean(input.whiteboardPngBase64),
+    whiteboardPreviewDataUrl: input.whiteboardPngBase64 ?? null,
+    whiteboardStrokesJson: input.whiteboardPngBase64 ? (input.whiteboardStrokesJson ?? null) : null,
+    chessRating: null,
+    marksAwarded: null,
+    marksTotal: null,
+    marksLabel: null,
+    sourceLabel: null,
+    evaluation: null,
+    fsrsOutcome: null,
+    gemsAwarded: 0,
+    createdAt: new Date().toISOString(),
+  });
+
+  const hints = [
+    `Start by listing the key physical quantities in '${item.conceptTitle}' and how they depend on one another — then explain that link concisely to your student.`,
+    `Try sketching the setup on the whiteboard and stating what exact condition produces the observed outcome. (${remaining} ${remaining === 1 ? 'point' : 'points'} still left.)`,
+    `Check the units and sign convention of the quantities involved in '${item.conceptTitle}', then combine them step by step.`,
+  ];
+
+  session.messages.push({
+    id: makeUuid(),
+    itemIndex: session.currentItemIndex,
+    conceptId: item.conceptId,
+    channel: 'mentor',
+    senderRole: 'mentor',
+    content:
+      remaining === 0
+        ? "You've already covered every core point on this recall card! Click Next Card whenever you're ready."
+        : hints[mentorTurns % hints.length],
     hasWhiteboard: false,
     whiteboardPreviewDataUrl: null,
     whiteboardStrokesJson: null,
@@ -2376,6 +2481,7 @@ export async function advanceConsolidationItem(
       id: makeUuid(),
       itemIndex: nextIdx,
       conceptId: nextItem.conceptId,
+      channel: 'student',
       senderRole: 'student',
       content: nextItem.questionPrompt,
       hasWhiteboard: false,
@@ -2386,6 +2492,26 @@ export async function advanceConsolidationItem(
       marksTotal: nextItem.marks,
       marksLabel: `${nextItem.marks} marks`,
       sourceLabel: nextItem.sourceLabel,
+      evaluation: null,
+      fsrsOutcome: null,
+      gemsAwarded: 0,
+      createdAt: new Date().toISOString(),
+    });
+    session.messages.push({
+      id: makeUuid(),
+      itemIndex: nextIdx,
+      conceptId: nextItem.conceptId,
+      channel: 'mentor',
+      senderRole: 'mentor',
+      content: `Active recall for '${nextItem.conceptTitle}'. Try answering from memory first — message or speak to me anytime if you need a Socratic nudge without spoiling the mark scheme.`,
+      hasWhiteboard: false,
+      whiteboardPreviewDataUrl: null,
+      whiteboardStrokesJson: null,
+      chessRating: null,
+      marksAwarded: null,
+      marksTotal: null,
+      marksLabel: null,
+      sourceLabel: null,
       evaluation: null,
       fsrsOutcome: null,
       gemsAwarded: 0,

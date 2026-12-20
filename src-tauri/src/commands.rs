@@ -13,8 +13,8 @@ use crate::ai::secrets::{delete_api_key, list_key_statuses, set_api_key, KeySlot
 use crate::ai::{resolve_provider, AiProviderConfig, CliToolStatus, ProviderHealth};
 use crate::archive;
 use crate::consolidation::{
-    self, ConsolidationQueueView, ConsolidationSessionView, StartConsolidationInput,
-    SubmitConsolidationAnswerInput, SyncConsolidationTimerInput,
+    self, ConsolidationQueueView, ConsolidationSessionView, SendConsolidationMentorMessageInput,
+    StartConsolidationInput, SubmitConsolidationAnswerInput, SyncConsolidationTimerInput,
 };
 use crate::db::Database;
 use crate::error::AppResult;
@@ -263,6 +263,14 @@ pub async fn submit_consolidation_answer(
     input: SubmitConsolidationAnswerInput,
 ) -> AppResult<ConsolidationSessionView> {
     consolidation::submit_consolidation_answer(&db, input).await
+}
+
+#[tauri::command]
+pub async fn send_consolidation_mentor_message(
+    db: State<'_, Arc<Database>>,
+    input: SendConsolidationMentorMessageInput,
+) -> AppResult<ConsolidationSessionView> {
+    consolidation::send_consolidation_mentor_message(&db, input).await
 }
 
 #[tauri::command]

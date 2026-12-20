@@ -1,38 +1,30 @@
-import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  ArrowLeft,
   ArrowRight,
   Brain,
   CheckCircle2,
   Clock,
   Gem,
   Layers,
-  Lock,
-  PenTool,
+  Play,
   RefreshCw,
-  SendHorizontal,
-  Sigma,
   Sparkles,
-  Square,
-  Timer,
-  Volume2,
   X,
   Zap,
 } from 'lucide-react';
 import { sfx } from '../audio/sfx';
+import { stopSpeaking } from '../audio/voice';
+import { AGENT_CATALOG } from '../components/agents/AgentPortrait';
 import {
-  stopSpeaking,
-  subscribeVoicePlayback,
-  toggleSpeakNarration,
-  VoicePlaybackState,
-} from '../audio/voice';
-import { AGENT_CATALOG, AgentPortrait } from '../components/agents/AgentPortrait';
-import { ChessRatingGlyph } from '../components/teaching/ChessRatingGlyph';
-import {
+  PendingStudentMessage,
+  StudentChatPane,
   TIMER_STAGES,
   TimerStageId,
 } from '../components/teaching/StudentChatPane';
+import { TeachingMentorPane } from '../components/teaching/TeachingMentorPane';
 import {
   WhiteboardHandle,
   WhiteboardPane,
@@ -42,17 +34,20 @@ import {
   advanceConsolidationItem,
   cancelConsolidationSession,
   getConsolidationQueue,
+  sendConsolidationMentorMessage,
   startConsolidationSession,
   submitConsolidationAnswer,
   syncConsolidationTimer,
 } from '../lib/tauri';
-import { CHESS_RATINGS, ChessRatingId, NORDIC } from '../theme/nordic';
+import { ChessRatingId, NORDIC } from '../theme/nordic';
 import {
+  ActiveTeachSnapshot,
   AppSettings,
-  ConsolidationMessage,
   ConsolidationQueueItem,
   ConsolidationQueueView,
   ConsolidationSessionView,
+  FsrsOutcome,
+  SessionMessageDto,
   UserProfile,
 } from '../types/domain';
 
@@ -63,20 +58,6 @@ interface FlyingGemBurst {
   fromY: number;
   toX: number;
   toY: number;
-}
-
-const TIER_PIPS = [
-  { id: 'S1', gems: 30, index: 0 },
-  { id: 'S2', gems: 15, index: 1 },
-  { id: 'S3', gems: 5, index: 2 },
-];
-
-function formatClock(sec: number | null): string {
-  if (sec === null) return '∞';
-  const clamped = Math.max(0, Math.floor(sec));
-  const mins = Math.floor(clamped / 60);
-  const rem = clamped % 60;
-  return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
 }
 
 interface ConsolidationViewProps {
@@ -98,35 +79,27 @@ export function ConsolidationView({
 }: ConsolidationViewProps) {
   const [queue, setQueue] = useState<ConsolidationQueueView | null>(null);
   const [session, setSession] = useState<ConsolidationSessionView | null>(null);
+  const [inArena, setInArena] = useState(true);
   const [selectedConceptId, setSelectedConceptId] = useState<string | null>(null);
   const [loadingQueue, setLoadingQueue] = useState(true);
   const [startingSprint, setStartingSprint] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [sendingMentor, setSendingMentor] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
-  const [draft, setDraft] = useState('');
-  const [inspectedMsgId, setInspectedMsgId] = useState<string | null>(null);
-  const [pendingMsg, setPendingMsg] = useState<{
-    text: string;
-    whiteboardPreviewDataUrl: string | null;
-  } | null>(null);
+  // Optimistic outgoing messages
+  const [pendingStudentMsg, setPendingStudentMsg] = useState<PendingStudentMessage | null>(null);
+  const [pendingMentorText, setPendingMentorText] = useState<string | null>(null);
 
-  // Optional embedded Whiteboard inside Active Recall Arena
-  const [showWhiteboard, setShowWhiteboard] = useState(false);
+  // Dual-Agent Teaching Arena Swap Focus + Whiteboard state (1:1 with LessonRunnerView)
+  const [swappedFocus, setSwappedFocus] = useState(false);
   const [strokes, setStrokes] = useState<WhiteboardStroke[]>([]);
   const [boardNotice, setBoardNotice] = useState<string | null>(null);
   const whiteboardRef = useRef<WhiteboardHandle | null>(null);
 
-  // Voice playback Stop toggle state
-  const [playback, setPlayback] = useState<VoicePlaybackState>({
-    activeSourceId: null,
-    status: 'idle',
-  });
-
   // Flying gem animation
   const [flyingGems, setFlyingGems] = useState<FlyingGemBurst[]>([]);
   const gemOriginRef = useRef<HTMLDivElement | null>(null);
-  const scrollRef = useRef<HTMLDivElement | null>(null);
 
   // Persisted anti-reset per-item stepped gem timer
   const [timerStage, setTimerStage] = useState<TimerStageId>('S1');
@@ -145,9 +118,9 @@ export function ConsolidationView({
     firstAttemptDone: false,
   });
 
-  const agent = AGENT_CATALOG[profile.activeStudentAgentId] ?? AGENT_CATALOG.alex;
+  const studentAgent = AGENT_CATALOG[profile.activeStudentAgentId] ?? AGENT_CATALOG.alex;
+  const mentorAgent = AGENT_CATALOG[profile.activeMentorAgentId] ?? AGENT_CATALOG.vera;
 
-  useEffect(() => subscribeVoicePlayback(setPlayback), []);
   useEffect(() => () => stopSpeaking(), []);
 
   const loadQueue = useCallback(async () => {
@@ -192,10 +165,11 @@ export function ConsolidationView({
           includeUpcomingIfNoneDue: true,
         });
         setSession(created);
+        setInArena(true);
+        setSwappedFocus(false);
         setStrokes([]);
-        setDraft('');
-        setPendingMsg(null);
-        setInspectedMsgId(null);
+        setPendingStudentMsg(null);
+        setPendingMentorText(null);
         const first = created.activeItem;
         if (first) {
           setSelectedConceptId(first.conceptId);
@@ -216,14 +190,24 @@ export function ConsolidationView({
   useEffect(() => {
     if (!autoLaunchSprint || loadingQueue || startingSprint) return;
     onAutoLaunchConsumed?.();
-    if (!session || session.status !== 'active') {
+    if (session && session.status === 'active') {
+      setInArena(true);
+    } else {
       void handleStartSprint();
     }
-  }, [autoLaunchSprint, loadingQueue, startingSprint, session, onAutoLaunchConsumed, handleStartSprint]);
+  }, [
+    autoLaunchSprint,
+    loadingQueue,
+    startingSprint,
+    session,
+    onAutoLaunchConsumed,
+    handleStartSprint,
+  ]);
 
   const activeItem = session?.activeItem ?? null;
   const isActiveSprint = Boolean(session && session.status === 'active' && activeItem);
-  const showGemTimer = Boolean(isActiveSprint && activeItem && !activeItem.firstAttemptDone);
+  const showActiveArena = Boolean(isActiveSprint && inArena);
+  const showGemTimer = Boolean(showActiveArena && activeItem && !activeItem.firstAttemptDone);
 
   // Sync timer when switching to a new item index inside an active sprint
   useEffect(() => {
@@ -231,7 +215,8 @@ export function ConsolidationView({
     setTimerStage(activeItem.timerStage);
     setSecondsLeft(activeItem.timerSecondsLeft);
     setStrokes([]);
-    setPendingMsg(null);
+    setPendingStudentMsg(null);
+    setPendingMentorText(null);
     setBoardNotice(null);
     stopSpeaking();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -247,90 +232,80 @@ export function ConsolidationView({
     };
   }, [isActiveSprint, session, timerStage, secondsLeft, activeItem?.firstAttemptDone]);
 
-  // Flush timer to SQLite when unmounting so navigating away never resets it
-  useEffect(() => {
-    return () => {
-      const cur = latestTimerRef.current;
-      if (cur.sessionId && !cur.firstAttemptDone) {
-        void syncConsolidationTimer({
-          sessionId: cur.sessionId,
-          itemIndex: cur.itemIndex,
-          timerStage: cur.stage,
-          timerSecondsLeft: cur.secondsLeft,
-        }).catch(() => {});
-      }
-    };
+  // Flush timer to SQLite when unmounting or stepping back to the queue so it never resets
+  const flushTimer = useCallback(() => {
+    const snap = latestTimerRef.current;
+    if (snap.sessionId && !snap.firstAttemptDone) {
+      void syncConsolidationTimer({
+        sessionId: snap.sessionId,
+        itemIndex: snap.itemIndex,
+        timerStage: snap.stage,
+        timerSecondsLeft: snap.secondsLeft,
+      });
+    }
   }, []);
 
-  // Stepped Fixed-Gem Countdown Tick
-  const timerPaused = !showGemTimer || submitting || Boolean(activeItem?.mastered);
+  useEffect(() => () => flushTimer(), [flushTimer]);
 
+  // Periodically persist timer every 4s while actively ticking
   useEffect(() => {
-    if (timerPaused || timerStage === 'INF' || !session) return undefined;
+    if (!showGemTimer || !session) return;
+    const syncId = window.setInterval(() => {
+      flushTimer();
+    }, 4000);
+    return () => window.clearInterval(syncId);
+  }, [showGemTimer, session, flushTimer]);
 
+  // Stepped fixed-gem countdown tick (pauses while AI is evaluating)
+  useEffect(() => {
+    if (!showGemTimer || submitting || timerStage === 'INF') return;
     const interval = window.setInterval(() => {
       setSecondsLeft((prev) => {
         if (prev === null) return null;
-        if (prev > 1) {
-          const next = prev - 1;
-          if (next % 5 === 0) {
-            void syncConsolidationTimer({
-              sessionId: session.sessionId,
-              itemIndex: session.currentItemIndex,
-              timerStage,
-              timerSecondsLeft: next,
-            }).catch(() => {});
+        if (prev <= 1) {
+          const next = TIMER_STAGES[timerStage].nextStage;
+          if (next) {
+            setTimerStage(next);
+            sfx.play('timer_shift');
+            if (session) {
+              void syncConsolidationTimer({
+                sessionId: session.sessionId,
+                itemIndex: session.currentItemIndex,
+                timerStage: next,
+                timerSecondsLeft: TIMER_STAGES[next].durationSec,
+              });
+            }
+            return TIMER_STAGES[next].durationSec;
           }
-          return next;
+          return 0;
         }
-        const nextStage = TIMER_STAGES[timerStage].nextStage;
-        if (nextStage) {
-          sfx.play('timer_shift');
-          const nextSecs = TIMER_STAGES[nextStage].durationSec;
-          setTimerStage(nextStage);
-          void syncConsolidationTimer({
-            sessionId: session.sessionId,
-            itemIndex: session.currentItemIndex,
-            timerStage: nextStage,
-            timerSecondsLeft: nextSecs,
-          }).catch(() => {});
-          return nextSecs;
-        }
-        return 0;
+        return prev - 1;
       });
     }, 1000);
-
     return () => window.clearInterval(interval);
-  }, [timerPaused, timerStage, session]);
-
-  // Auto-scroll recall chat smoothly
-  useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
-  }, [session?.messages.length, pendingMsg, submitting]);
+  }, [showGemTimer, submitting, timerStage, session]);
 
   const triggerFlyingGemAnimation = useCallback(
     (amount: number) => {
       if (amount <= 0) return;
-      const originEl = gemOriginRef.current;
       const targetEl = document.getElementById('header-gem-counter');
-      if (!originEl || !targetEl || settings.animationIntensity === 'minimal') {
+      const originEl = gemOriginRef.current;
+      if (!targetEl || !originEl || settings.animationIntensity === 'minimal') {
         sfx.play('gem_clink');
         return;
       }
 
       const oRect = originEl.getBoundingClientRect();
       const tRect = targetEl.getBoundingClientRect();
-      const burstId = Date.now() + Math.random();
+      const burstId = Date.now() + Math.floor(Math.random() * 1000);
 
       setFlyingGems((prev) => [
         ...prev,
         {
           id: burstId,
           amount,
-          fromX: oRect.left + 84,
-          fromY: oRect.top + 14,
+          fromX: oRect.left + 80,
+          fromY: oRect.top + 16,
           toX: tRect.left + tRect.width / 2,
           toY: tRect.top + tRect.height / 2,
         },
@@ -355,34 +330,34 @@ export function ConsolidationView({
     [settings.animationIntensity],
   );
 
-  const handleLoadSnapshot = useCallback((msg: ConsolidationMessage) => {
-    if (!msg.whiteboardStrokesJson) return;
+  const handleLoadWhiteboardSnapshot = useCallback((msg: SessionMessageDto) => {
+    if (!msg.whiteboardStrokesJson) {
+      setBoardNotice('Snapshot predates editable stroke history');
+      window.setTimeout(() => setBoardNotice(null), 2600);
+      return;
+    }
     try {
       const parsed = JSON.parse(msg.whiteboardStrokesJson) as WhiteboardStroke[];
       if (Array.isArray(parsed)) {
         sfx.play('ui_click');
-        setShowWhiteboard(true);
         setStrokes(parsed);
         whiteboardRef.current?.resetView();
         setBoardNotice('Loaded snapshot onto whiteboard');
         window.setTimeout(() => setBoardNotice(null), 2400);
       }
     } catch {
-      // ignore invalid strokes
+      setBoardNotice('Could not restore whiteboard strokes');
+      window.setTimeout(() => setBoardNotice(null), 2400);
     }
   }, []);
 
-  const handleSubmitAnswer = async (e?: FormEvent) => {
-    e?.preventDefault();
-    const trimmed = draft.trim();
-    if (!trimmed || !session || submitting) return;
-
+  const handleSubmitAnswer = async (text: string): Promise<boolean> => {
+    if (!session || !activeItem) return false;
     const snapshotPng = whiteboardRef.current?.exportSnapshotPngBase64() ?? null;
     const strokesJson = whiteboardRef.current?.exportStrokesJson() ?? null;
     const availableGems = showGemTimer ? TIMER_STAGES[timerStage].gems : 0;
 
-    setDraft('');
-    setPendingMsg({ text: trimmed, whiteboardPreviewDataUrl: snapshotPng });
+    setPendingStudentMsg({ text, whiteboardPreviewDataUrl: snapshotPng });
     setSubmitting(true);
     setErrorBanner(null);
     sfx.play('ui_click');
@@ -390,26 +365,32 @@ export function ConsolidationView({
     try {
       const updated = await submitConsolidationAnswer({
         sessionId: session.sessionId,
-        userText: trimmed,
+        userText: text,
         whiteboardPngBase64: snapshotPng,
         whiteboardStrokesJson: strokesJson,
         timerGemsAvailable: availableGems,
       });
-
-      setPendingMsg(null);
+      setPendingStudentMsg(null);
       setSession(updated);
 
       const lastUserMsg = [...updated.messages]
         .reverse()
-        .find((m) => m.senderRole === 'user');
+        .find(
+          (m) =>
+            m.itemIndex === updated.currentItemIndex &&
+            (m.channel ?? 'student') === 'student' &&
+            m.senderRole === 'user',
+        );
 
       if (lastUserMsg && lastUserMsg.gemsAwarded > 0) {
         triggerFlyingGemAnimation(lastUserMsg.gemsAwarded);
         window.setTimeout(() => {
           void onRefreshBootstrap();
+          void loadQueue();
         }, 620);
       } else {
         await onRefreshBootstrap();
+        await loadQueue();
       }
 
       if (lastUserMsg?.chessRating) {
@@ -419,23 +400,50 @@ export function ConsolidationView({
           profile.activeStudentAgentId === 'quacksworth' && rating === 'brilliant',
         );
         if (rating === 'brilliant' && settings.animationIntensity === 'full') {
-          void confetti({ particleCount: 40, spread: 50, origin: { y: 0.7 } });
+          void confetti({ particleCount: 45, spread: 50, origin: { y: 0.7 } });
         }
       }
 
       if (updated.activeItem?.mastered && snapshotPng) {
         setStrokes([]);
       }
-
-      // Refresh queue so updated FSRS retrievability & due badges reflect immediately!
-      const freshQueue = await getConsolidationQueue();
-      setQueue(freshQueue);
+      return true;
     } catch (err) {
-      setPendingMsg(null);
-      setDraft(trimmed);
+      setPendingStudentMsg(null);
       setErrorBanner(err instanceof Error ? err.message : String(err));
+      return false;
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleSendMentorMessage = async (text: string): Promise<boolean> => {
+    if (!session || !activeItem) return false;
+    const snapshotPng = whiteboardRef.current?.exportSnapshotPngBase64() ?? null;
+    const strokesJson = whiteboardRef.current?.exportStrokesJson() ?? null;
+
+    setPendingMentorText(text);
+    setSendingMentor(true);
+    setErrorBanner(null);
+    sfx.play('ui_click');
+
+    try {
+      const updated = await sendConsolidationMentorMessage({
+        sessionId: session.sessionId,
+        userText: text,
+        whiteboardPngBase64: snapshotPng,
+        whiteboardStrokesJson: strokesJson,
+      });
+      setPendingMentorText(null);
+      sfx.play('ui_click');
+      setSession(updated);
+      return true;
+    } catch (err) {
+      setPendingMentorText(null);
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+      return false;
+    } finally {
+      setSendingMentor(false);
     }
   };
 
@@ -446,13 +454,12 @@ export function ConsolidationView({
       const updated = await advanceConsolidationItem(session.sessionId);
       setSession(updated);
       await onRefreshBootstrap();
-      const freshQueue = await getConsolidationQueue();
-      setQueue(freshQueue);
-
+      await loadQueue();
       if (updated.status === 'completed') {
+        setInArena(false);
         sfx.play('level_up');
         if (settings.animationIntensity === 'full') {
-          void confetti({ particleCount: 65, spread: 60, origin: { y: 0.65 } });
+          void confetti({ particleCount: 70, spread: 60, origin: { y: 0.65 } });
         }
       } else {
         sfx.play('nav_switch');
@@ -471,28 +478,250 @@ export function ConsolidationView({
     sfx.play('ui_click');
     await cancelConsolidationSession(session.sessionId);
     setSession(null);
+    setInArena(false);
     setStrokes([]);
-    setPendingMsg(null);
+    setPendingStudentMsg(null);
+    setPendingMentorText(null);
     await loadQueue();
   };
 
-  const allQueueItems: ConsolidationQueueItem[] =
-    queue?.groups.flatMap((g) => g.items) ?? [];
-  const selectedQueueItem =
-    allQueueItems.find((i) => i.conceptId === selectedConceptId) ?? allQueueItems[0] ?? null;
+  // Map current recall item's messages into standard SessionMessageDto arrays for 1:1 component reuse
+  const { studentMessages, mentorMessages, fsrsByMsgId } = useMemo(() => {
+    if (!session) {
+      return {
+        studentMessages: [] as SessionMessageDto[],
+        mentorMessages: [] as SessionMessageDto[],
+        fsrsByMsgId: {} as Record<string, FsrsOutcome>,
+      };
+    }
+    const currentMsgs = session.messages.filter(
+      (m) => m.itemIndex === session.currentItemIndex,
+    );
+    const fsrsMap: Record<string, FsrsOutcome> = {};
+    const student: SessionMessageDto[] = [];
+    const mentor: SessionMessageDto[] = [];
 
-  const stage = TIMER_STAGES[timerStage];
-  const progressPct =
-    stage.durationSec && secondsLeft !== null
-      ? Math.max(0, Math.min(100, (secondsLeft / stage.durationSec) * 100))
-      : 100;
+    for (const m of currentMsgs) {
+      const ch = m.channel ?? (m.senderRole === 'mentor' ? 'mentor' : 'student');
+      if (m.fsrsOutcome) {
+        fsrsMap[m.id] = m.fsrsOutcome;
+      }
+      const dto: SessionMessageDto = {
+        id: m.id,
+        sessionId: session.sessionId,
+        conceptId: m.conceptId,
+        channel: ch,
+        senderRole: m.senderRole,
+        content: m.content,
+        hasWhiteboard: m.hasWhiteboard,
+        whiteboardPreviewDataUrl: m.whiteboardPreviewDataUrl,
+        whiteboardStrokesJson: m.whiteboardStrokesJson,
+        chessRating: m.chessRating,
+        marksAwarded: m.marksAwarded,
+        marksTotal: m.marksTotal,
+        marksLabel: m.marksLabel,
+        sourceLabel: m.sourceLabel,
+        evaluation: m.evaluation,
+        gemsAwarded: m.gemsAwarded,
+        createdAt: m.createdAt,
+      };
+      if (ch === 'mentor') {
+        mentor.push(dto);
+      } else {
+        student.push(dto);
+      }
+    }
+    return { studentMessages: student, mentorMessages: mentor, fsrsByMsgId: fsrsMap };
+  }, [session]);
 
   const isFinalItem = Boolean(
     session && session.currentItemIndex + 1 >= session.totalItems,
   );
 
+  // ============================================================================
+  // ACTIVE SPRINT MODE — EXACT FULL-WIDTH DUAL-AGENT TEACHING ARENA (60% / 40%)
+  // ============================================================================
+  if (showActiveArena && session && activeItem) {
+    const teachSnapshot: ActiveTeachSnapshot = {
+      conceptId: activeItem.conceptId,
+      conceptTitle: activeItem.conceptTitle,
+      teachingGoal: activeItem.teachingGoal,
+      marksAwarded: activeItem.marksAwarded,
+      marksTotal: activeItem.marksTotal,
+      firstAttemptDone: activeItem.firstAttemptDone,
+      mastered: activeItem.mastered,
+      timerStage: activeItem.timerStage,
+      timerSecondsLeft: activeItem.timerSecondsLeft,
+      criteria: activeItem.criteria,
+    };
+
+    const nextCardLabel = isFinalItem ? 'Finish Sprint' : 'Next Card';
+
+    const chatPane = (isPrimary: boolean) => (
+      <StudentChatPane
+        studentAgentId={profile.activeStudentAgentId}
+        settings={settings}
+        isPrimary={isPrimary}
+        onSwapFocus={() => setSwappedFocus((s) => !s)}
+        messages={studentMessages}
+        pendingUserMessage={pendingStudentMsg}
+        showGemTimer={showGemTimer}
+        gemOriginRef={gemOriginRef}
+        timerStage={timerStage}
+        secondsLeft={secondsLeft}
+        sending={submitting}
+        boardEdited={strokes.length > 0}
+        conceptMastered={activeItem.mastered}
+        isFinalStep={isFinalItem}
+        canAdvance={activeItem.firstAttemptDone}
+        nextStepLabel={nextCardLabel}
+        advanceBannerText={
+          activeItem.mastered
+            ? `All criteria cleared — click ${nextCardLabel} when ready.`
+            : `FSRS review recorded — refine any missed points or click ${nextCardLabel}.`
+        }
+        headerBadge={`Recall ${session.currentItemIndex + 1}/${session.totalItems}`}
+        headerExtra={
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                flushTimer();
+                sfx.play('nav_switch');
+                setInArena(false);
+              }}
+              className={`h-7 px-2 inline-flex items-center gap-1 text-[12px] font-medium cursor-pointer ${NORDIC.ghostBtn}`}
+              title="View Spaced-Repetition Queue (sprint stays paused)"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Queue</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCancelSprint()}
+              className={`h-7 px-2 text-[12px] font-medium cursor-pointer ${NORDIC.ghostBtn}`}
+              title="End recall sprint"
+            >
+              End
+            </button>
+          </>
+        }
+        fsrsByMsgId={fsrsByMsgId}
+        thinkingLabel={`${mentorAgent.name} is grading · ${studentAgent.name} is replying...`}
+        composerPlaceholder={
+          activeItem.firstAttemptDone
+            ? `Refine your explanation for ${studentAgent.name}, or click ${nextCardLabel}...`
+            : `Explain clearly to ${studentAgent.name} from memory...`
+        }
+        onSendReply={handleSubmitAnswer}
+        onAdvanceStep={handleAdvanceItem}
+        onLoadWhiteboardSnapshot={handleLoadWhiteboardSnapshot}
+      />
+    );
+
+    const whiteboardPane = (isPrimary: boolean) => (
+      <WhiteboardPane
+        ref={whiteboardRef}
+        conceptLabel={`R${session.currentItemIndex + 1}`}
+        isPrimary={isPrimary}
+        onSwapFocus={() => setSwappedFocus((s) => !s)}
+        strokes={strokes}
+        setStrokes={setStrokes}
+        statusNotice={boardNotice}
+      />
+    );
+
+    return (
+      <div className="relative flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+        {errorBanner && (
+          <div className="px-4 py-1.5 bg-[#FEF2F2] border-b border-[#FECACA] text-[#CA3431] text-[12px] flex items-center justify-between gap-3 shrink-0 select-text">
+            <span className="truncate font-mono-tabular">{errorBanner}</span>
+            <button
+              type="button"
+              onClick={() => setErrorBanner(null)}
+              className="cursor-pointer shrink-0"
+              aria-label="Dismiss error"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        <div className={`flex-1 min-h-0 w-full flex overflow-hidden ${NORDIC.workspaceWrap}`}>
+          <div className="w-[60%] h-full min-w-0 min-h-0 flex flex-col">
+            {swappedFocus ? whiteboardPane(true) : chatPane(true)}
+          </div>
+
+          <div className={`w-[40%] h-full min-w-0 min-h-0 flex flex-col ${NORDIC.rightColGap}`}>
+            <div className="h-[56%] min-h-0 w-full flex flex-col">
+              {swappedFocus ? chatPane(false) : whiteboardPane(false)}
+            </div>
+            <div className="h-[44%] min-h-0 w-full flex flex-col">
+              <TeachingMentorPane
+                mentorAgentId={profile.activeMentorAgentId}
+                snapshot={teachSnapshot}
+                messages={mentorMessages}
+                pendingUserText={pendingMentorText}
+                settings={settings}
+                sending={sendingMentor}
+                onSendMentorMessage={handleSendMentorMessage}
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Flying Gem Animation Layer */}
+        <AnimatePresence>
+          {flyingGems.map((burst) => (
+            <div
+              key={burst.id}
+              className="fixed inset-0 pointer-events-none z-50 overflow-hidden"
+            >
+              {[0, 1, 2].map((idx) => (
+                <motion.div
+                  key={idx}
+                  initial={{
+                    x: burst.fromX + idx * 10 - 10,
+                    y: burst.fromY,
+                    scale: 0.9,
+                    opacity: 1,
+                  }}
+                  animate={{
+                    x: burst.toX,
+                    y: burst.toY,
+                    scale: [1.15, 1.0, 0.55],
+                    opacity: [1, 1, 0],
+                  }}
+                  transition={{
+                    duration: 0.65,
+                    delay: idx * 0.06,
+                    ease: [0.22, 1, 0.36, 1],
+                  }}
+                  className="fixed top-0 left-0 inline-flex items-center gap-0.5 text-[#0284C7] font-mono-tabular font-bold text-[12px] drop-shadow-sm"
+                >
+                  <Gem className="w-4 h-4 fill-[#38BDF8]/40" />
+                  {idx === 0 && <span>+{burst.amount}</span>}
+                </motion.div>
+              ))}
+            </div>
+          ))}
+        </AnimatePresence>
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // HUB & QUEUE VIEW (Idle, Paused Sprint, or Sprint Completed Summary)
+  // ============================================================================
+  const allQueueItems: ConsolidationQueueItem[] =
+    queue?.groups.flatMap((g) => g.items) ?? [];
+  const selectedQueueItem =
+    allQueueItems.find((i) => i.conceptId === selectedConceptId) ?? allQueueItems[0] ?? null;
+
   return (
-    <div className={`relative flex-1 min-w-0 min-h-0 w-full flex overflow-hidden ${NORDIC.workspaceWrap}`}>
+    <div
+      className={`relative flex-1 min-w-0 min-h-0 w-full flex overflow-hidden ${NORDIC.workspaceWrap}`}
+    >
       {/* Left 34%: Spaced-Repetition Due Queue + 5-Min Recall Sprint Launcher */}
       <aside className="w-[34%] h-full min-w-0 bg-white flex flex-col overflow-hidden">
         <div className="p-4 bg-[#F8FAFC] border-b border-[#E2E8F0] shrink-0 space-y-2.5">
@@ -518,23 +747,40 @@ export function ConsolidationView({
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={startingSprint || (queue?.totalTracked ?? 0) === 0}
-            onClick={() => void handleStartSprint()}
-            className={`w-full h-8 inline-flex items-center justify-center gap-1.5 text-[12px] font-semibold cursor-pointer disabled:opacity-45 ${NORDIC.primaryBtn}`}
-          >
-            <Zap className="w-3.5 h-3.5" />
-            <span>
-              {startingSprint
-                ? 'Crafting Recall Questions...'
-                : queue && queue.dueCount > 0
-                  ? `5-Min Recall Sprint (${queue.dueCount} Due)`
-                  : queue && queue.totalTracked > 0
-                    ? `5-Min Recall Practice (${queue.totalTracked} Tracked)`
-                    : '5-Min Recall Sprint (0 Due)'}
-            </span>
-          </button>
+          {isActiveSprint && session ? (
+            <button
+              type="button"
+              onClick={() => {
+                sfx.play('nav_switch');
+                setInArena(true);
+              }}
+              className={`w-full h-8 inline-flex items-center justify-center gap-1.5 text-[12px] font-semibold cursor-pointer ${NORDIC.primaryBtn}`}
+            >
+              <Play className="w-3.5 h-3.5" />
+              <span>
+                Resume Active Sprint (Card {session.currentItemIndex + 1} of{' '}
+                {session.totalItems})
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={startingSprint || (queue?.totalTracked ?? 0) === 0}
+              onClick={() => void handleStartSprint()}
+              className={`w-full h-8 inline-flex items-center justify-center gap-1.5 text-[12px] font-semibold cursor-pointer disabled:opacity-45 ${NORDIC.primaryBtn}`}
+            >
+              <Zap className="w-3.5 h-3.5" />
+              <span>
+                {startingSprint
+                  ? 'Crafting Recall Questions...'
+                  : queue && queue.dueCount > 0
+                    ? `5-Min Recall Sprint (${queue.dueCount} Due)`
+                    : queue && queue.totalTracked > 0
+                      ? `5-Min Recall Practice (${queue.totalTracked} Tracked)`
+                      : '5-Min Recall Sprint (0 Due)'}
+              </span>
+            </button>
+          )}
         </div>
 
         {/* Grouped Due Queue List */}
@@ -551,7 +797,8 @@ export function ConsolidationView({
                   No concepts tracked in FSRS yet
                 </div>
                 <p className="text-[12px] text-[#64748B] leading-relaxed">
-                  Teach your first concept inside a lesson and Explainee will automatically schedule spaced-repetition recall cards here.
+                  Teach your first concept inside a lesson and Explainee will automatically
+                  schedule spaced-repetition recall cards here.
                 </p>
               </div>
               <button
@@ -582,8 +829,6 @@ export function ConsolidationView({
                 <div className="divide-y divide-[#E2E8F0]/70">
                   {grp.items.map((item) => {
                     const active = item.conceptId === selectedConceptId;
-                    const inSprintNow =
-                      isActiveSprint && activeItem?.conceptId === item.conceptId;
                     return (
                       <button
                         key={item.conceptId}
@@ -593,9 +838,7 @@ export function ConsolidationView({
                           setSelectedConceptId(item.conceptId);
                         }}
                         className={`w-full px-4 py-2.5 text-left transition-colors cursor-pointer ${
-                          inSprintNow || active
-                            ? 'bg-[#EFF6FF]/75'
-                            : 'hover:bg-[#F8FAFC]'
+                          active ? 'bg-[#EFF6FF]/75' : 'hover:bg-[#F8FAFC]'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
@@ -614,9 +857,7 @@ export function ConsolidationView({
                           <div className="h-1 flex-1 bg-[#E2E8F0] rounded-full overflow-hidden">
                             <div
                               className={`h-full rounded-full ${
-                                item.retrievabilityPct < 65
-                                  ? 'bg-[#EAB308]'
-                                  : 'bg-[#16A34A]'
+                                item.retrievabilityPct < 65 ? 'bg-[#EAB308]' : 'bg-[#16A34A]'
                               }`}
                               style={{ width: `${item.retrievabilityPct}%` }}
                             />
@@ -641,7 +882,7 @@ export function ConsolidationView({
         </div>
       </aside>
 
-      {/* Right 66%: Active Recall Arena (with optional side Whiteboard split!) */}
+      {/* Right 66%: FSRS Concept Inspector OR Sprint Complete Summary */}
       <section className="w-[66%] h-full min-w-0 bg-white flex flex-col overflow-hidden">
         {errorBanner && (
           <div className="px-4 py-1.5 bg-[#FEF2F2] border-b border-[#FECACA] text-[#CA3431] text-[12px] flex items-center justify-between gap-3 shrink-0 select-text">
@@ -657,25 +898,23 @@ export function ConsolidationView({
           </div>
         )}
 
-        {/* Sprint Completed Summary View */}
         {session && session.status === 'completed' ? (
-          <div className="flex-1 min-h-0 overflow-y-auto p-8 flex items-center justify-center">
+          <div className="flex-1 min-h-0 overflow-y-auto flex items-center justify-center p-8">
             <div className="max-w-lg w-full border border-[#E2E8F0] rounded-lg bg-[#F8FAFC] p-6 space-y-5">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-full bg-[#DCFCE7] text-[#16A34A] flex items-center justify-center shrink-0">
-                  <CheckCircle2 className="w-5 h-5" />
+              <div className="text-center space-y-2">
+                <div className="w-11 h-11 rounded-full bg-[#DCFCE7] text-[#16A34A] flex items-center justify-center mx-auto">
+                  <CheckCircle2 className="w-6 h-6" />
                 </div>
-                <div>
-                  <h2 className="text-[15px] font-bold text-[#0F172A]">
-                    Consolidation Sprint Complete
-                  </h2>
-                  <p className="text-[12px] text-[#64748B]">
-                    FSRS memory stability and next-review intervals have been updated.
-                  </p>
-                </div>
+                <h3 className="text-[16px] font-bold text-[#0F172A]">
+                  Consolidation Sprint Complete
+                </h3>
+                <p className="text-[12px] text-[#475569]">
+                  FSRS memory intervals have been updated for all {session.totalItems}{' '}
+                  reviewed {session.totalItems === 1 ? 'concept' : 'concepts'}.
+                </p>
               </div>
 
-              <div className="grid grid-cols-3 divide-x divide-[#E2E8F0] border border-[#E2E8F0] rounded-lg bg-white py-3 text-center">
+              <div className="grid grid-cols-2 divide-x divide-[#E2E8F0] border border-[#E2E8F0] rounded-lg bg-white py-3 text-center">
                 <div>
                   <div className="text-[15px] font-bold text-[#0284C7] font-mono-tabular inline-flex items-center gap-1">
                     <Gem className="w-4 h-4" />+{session.totalGemsEarned}
@@ -688,15 +927,9 @@ export function ConsolidationView({
                   </div>
                   <div className="text-[11px] text-[#64748B]">XP Gained</div>
                 </div>
-                <div>
-                  <div className="text-[15px] font-bold text-[#0F172A] font-mono-tabular">
-                    {session.totalItems}
-                  </div>
-                  <div className="text-[11px] text-[#64748B]">Cards Reviewed</div>
-                </div>
               </div>
 
-              <div className="border border-[#E2E8F0] rounded-lg bg-white divide-y divide-[#E2E8F0]">
+              <div className="border border-[#E2E8F0] rounded-md bg-white divide-y divide-[#E2E8F0]">
                 {session.items.map((it) => (
                   <div
                     key={it.conceptId}
@@ -708,15 +941,14 @@ export function ConsolidationView({
                       </div>
                       <div className="text-[11px] text-[#64748B] font-mono-tabular">
                         {it.marksAwarded}/{it.marksTotal} marks
-                        {it.fsrsOutcome ? ` · Stability ${it.fsrsOutcome.stability}d` : ''}
                       </div>
                     </div>
                     {it.fsrsOutcome && (
-                      <div className="text-right shrink-0 font-mono-tabular">
-                        <div className="text-[11px] font-semibold text-[#2563EB]">
-                          FSRS: {it.fsrsOutcome.rating}
+                      <div className="text-right shrink-0">
+                        <div className="text-[11px] font-semibold text-[#2563EB] font-mono-tabular">
+                          FSRS {it.fsrsOutcome.rating}
                         </div>
-                        <div className="text-[10px] text-[#64748B]">
+                        <div className="text-[10px] text-[#64748B] font-mono-tabular">
                           Next: {it.fsrsOutcome.nextIntervalLabel}
                         </div>
                       </div>
@@ -725,625 +957,168 @@ export function ConsolidationView({
                 ))}
               </div>
 
-              <div className="flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSession(null)}
-                  className={`h-8 px-3.5 text-[12px] font-medium cursor-pointer ${NORDIC.secondaryBtn}`}
-                >
-                  Back to Queue
-                </button>
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => void handleStartSprint()}
-                  className={`h-8 px-4 text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer ${NORDIC.primaryBtn}`}
+                  disabled={startingSprint || (queue?.totalTracked ?? 0) === 0}
+                  className={`flex-1 h-9 inline-flex items-center justify-center gap-1.5 text-[12px] font-semibold cursor-pointer ${NORDIC.primaryBtn}`}
                 >
                   <Zap className="w-3.5 h-3.5" />
                   <span>Start Another Sprint</span>
                 </button>
-              </div>
-            </div>
-          </div>
-        ) : !isActiveSprint || !session || !activeItem ? (
-          /* Idle Focused Overview / Selected Concept FSRS Inspector */
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            <header className="h-11 px-4 border-b border-[#E2E8F0] flex items-center justify-between shrink-0">
-              <div className="flex items-center gap-2.5">
-                <AgentPortrait agentId={profile.activeStudentAgentId} size={26} />
-                <h2 className={NORDIC.paneHeadingClass}>Active Recall Arena</h2>
-              </div>
-              <span className="text-[11px] text-[#64748B] font-mono-tabular">
-                FSRS v5 · 90% Target Retention
-              </span>
-            </header>
-
-            <div className="flex-1 min-h-0 overflow-y-auto p-6 flex flex-col justify-center max-w-xl mx-auto w-full space-y-5">
-              {selectedQueueItem ? (
-                <>
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] font-semibold text-[#2563EB] uppercase tracking-wider">
-                      {selectedQueueItem.courseTitle}
-                      {selectedQueueItem.topicTitle ? ` · ${selectedQueueItem.topicTitle}` : ''}
-                    </div>
-                    <h3 className="text-[16px] font-bold text-[#0F172A]">
-                      {selectedQueueItem.conceptTitle}
-                    </h3>
-                    <p className="text-[12px] text-[#64748B]">
-                      From lesson: {selectedQueueItem.lessonTitle}
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-4 divide-x divide-[#E2E8F0] border border-[#E2E8F0] rounded-lg bg-[#F8FAFC] py-3 text-center">
-                    <div>
-                      <div className="text-[14px] font-bold text-[#0F172A] font-mono-tabular">
-                        {selectedQueueItem.retrievabilityPct}%
-                      </div>
-                      <div className="text-[10px] text-[#64748B]">Retrievability</div>
-                    </div>
-                    <div>
-                      <div className="text-[14px] font-bold text-[#0F172A] font-mono-tabular">
-                        {selectedQueueItem.stabilityDays}d
-                      </div>
-                      <div className="text-[10px] text-[#64748B]">Stability</div>
-                    </div>
-                    <div>
-                      <div className="text-[14px] font-bold text-[#0F172A] font-mono-tabular">
-                        {selectedQueueItem.difficulty.toFixed(1)}
-                      </div>
-                      <div className="text-[10px] text-[#64748B]">Difficulty</div>
-                    </div>
-                    <div>
-                      <div
-                        className={`text-[13px] font-bold font-mono-tabular ${
-                          selectedQueueItem.isDue ? 'text-[#E11D48]' : 'text-[#16A34A]'
-                        }`}
-                      >
-                        {selectedQueueItem.dueLabel}
-                      </div>
-                      <div className="text-[10px] text-[#64748B]">
-                        {selectedQueueItem.reps} reps · {selectedQueueItem.lapses} lapses
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <button
-                      type="button"
-                      disabled={startingSprint}
-                      onClick={() => void handleStartSprint()}
-                      className={`h-9 px-4 inline-flex items-center gap-2 text-[12px] font-semibold cursor-pointer disabled:opacity-50 ${NORDIC.primaryBtn}`}
-                    >
-                      <Zap className="w-3.5 h-3.5" />
-                      <span>
-                        {startingSprint
-                          ? 'Generating Recall Questions...'
-                          : `Launch 5-Min Recall Sprint (${Math.min(5, Math.max(1, queue?.dueCount || queue?.totalTracked || 1))} Cards)`}
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={startingSprint}
-                      onClick={() => void handleStartSprint([selectedQueueItem.conceptId])}
-                      className={`h-9 px-3.5 inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer disabled:opacity-50 ${NORDIC.secondaryBtn}`}
-                    >
-                      <Brain className="w-3.5 h-3.5" />
-                      <span>Recall Only This Concept</span>
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <div className="text-center space-y-3">
-                  <div className="w-12 h-12 rounded-full bg-[#EFF6FF] text-[#2563EB] flex items-center justify-center mx-auto">
-                    <Brain className="w-6 h-6" />
-                  </div>
-                  <h3 className="text-[15px] font-bold text-[#0F172A]">
-                    FSRS Active Recall Arena
-                  </h3>
-                  <p className="text-[12px] text-[#64748B] leading-relaxed">
-                    Every concept you teach during a lesson enters your personal FSRS forgetting-curve queue. Return here for 5-minute exam-grade recall sprints with stepped gem timers, spoiler protection, and border-only Chess ratings.
-                  </p>
-                </div>
-              )}
-            </div>
-          </div>
-        ) : (
-          /* Active Recall Sprint View */
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            <header className="h-11 px-4 border-b border-[#E2E8F0] flex items-center justify-between gap-3 shrink-0 select-none">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <AgentPortrait agentId={profile.activeStudentAgentId} size={26} />
-                <h2 className={`${NORDIC.paneHeadingClass} truncate`}>Active Recall Arena</h2>
-                <span className="text-[11px] text-[#64748B] font-mono-tabular shrink-0">
-                  Item {session.currentItemIndex + 1} of {session.totalItems}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => {
                     sfx.play('ui_click');
-                    setShowWhiteboard((v) => !v);
+                    setSession(null);
                   }}
-                  className={`h-7 px-2.5 inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer ${
-                    showWhiteboard ? NORDIC.toolbarActive : NORDIC.ghostBtn
-                  }`}
-                  title="Toggle scratch whiteboard (automatically attached if drawn)"
+                  className={`h-9 px-4 text-[12px] font-semibold cursor-pointer ${NORDIC.secondaryBtn}`}
                 >
-                  <PenTool className="w-3.5 h-3.5" />
-                  <span>Whiteboard</span>
-                </button>
-
-                {activeItem.firstAttemptDone && (
-                  <button
-                    type="button"
-                    onClick={() => void handleAdvanceItem()}
-                    className={`h-7 px-2.5 inline-flex items-center gap-1 text-[12px] font-semibold cursor-pointer ${NORDIC.primaryBtn}`}
-                  >
-                    <span>{isFinalItem ? 'Finish Sprint' : 'Next Card'}</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => void handleCancelSprint()}
-                  className={`h-7 px-2 text-[11px] font-medium cursor-pointer ${NORDIC.ghostBtn}`}
-                  title="End active recall sprint"
-                >
-                  End
+                  Done
                 </button>
               </div>
+            </div>
+          </div>
+        ) : (
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            <header
+              className={`h-11 px-4 flex items-center justify-between shrink-0 ${NORDIC.paneHeader}`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Brain className="w-4 h-4 text-[#2563EB] shrink-0" />
+                <h3 className={NORDIC.paneHeadingClass}>FSRS Spaced-Repetition Overview</h3>
+              </div>
+              <span className="text-[11px] text-[#64748B] font-mono-tabular">
+                {queue ? `${queue.dueCount} due · ${queue.totalTracked} tracked` : 'Loading...'}
+              </span>
             </header>
 
-            {/* Recall Workspace: Chat + Optional Collapsible Whiteboard */}
-            <div className={`flex-1 min-h-0 flex overflow-hidden ${showWhiteboard ? 'bg-[#E2E8F0] gap-[1px]' : ''}`}>
-              <div className={`${showWhiteboard ? 'w-[56%]' : 'w-full'} h-full min-w-0 bg-white flex flex-col overflow-hidden`}>
-                {/* Scrollable Recall Thread */}
-                <div
-                  ref={scrollRef}
-                  className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4 select-text"
-                >
-                  {session.messages.map((msg) => {
-                    if (msg.senderRole === 'student') {
-                      const srcId = `recall-student-${msg.id}`;
-                      const isSpeaking =
-                        playback.activeSourceId === srcId && playback.status !== 'idle';
-                      return (
-                        <div key={msg.id} className="flex flex-col items-start max-w-[88%]">
-                          {(msg.marksLabel || msg.sourceLabel) && (
-                            <div className="flex items-center gap-2.5 mb-1 pl-0.5 text-[11px]">
-                              {msg.marksLabel && (
-                                <span className="font-semibold text-[#475569] font-mono-tabular">
-                                  {msg.marksLabel}
-                                </span>
-                              )}
-                              {msg.sourceLabel && (
-                                <span className="text-[#64748B]">{msg.sourceLabel}</span>
-                              )}
-                            </div>
-                          )}
-                          <div className="flex items-end gap-1.5 max-w-full">
-                            <div
-                              className={`px-3.5 py-2.5 text-[13px] leading-[1.5] select-text ${NORDIC.bubbleRadiusStudent} ${NORDIC.studentBubble}`}
-                            >
-                              {msg.content}
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void toggleSpeakNarration(srcId, msg.content, settings, {
-                                  role: 'student',
-                                })
-                              }
-                              className={`h-6 w-6 inline-flex items-center justify-center rounded shrink-0 cursor-pointer select-none transition-colors ${
-                                isSpeaking
-                                  ? 'text-[#E11D48] bg-[#FFE4E6] hover:bg-[#FECDD3]'
-                                  : 'text-[#94A3B8] hover:text-[#2563EB] hover:bg-[#F1F5F9]'
-                              }`}
-                              title={isSpeaking ? 'Stop narration' : `Listen to ${agent.name}`}
-                            >
-                              {isSpeaking ? (
-                                <Square className="w-2.5 h-2.5 fill-current" />
-                              ) : (
-                                <Volume2 className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    }
+            <div className="flex-1 min-h-0 overflow-y-auto p-6">
+              {selectedQueueItem ? (
+                <div className="max-w-xl mx-auto space-y-5">
+                  <div className="space-y-1">
+                    <div className="text-[11px] font-medium text-[#64748B]">
+                      {selectedQueueItem.courseTitle}
+                      {selectedQueueItem.topicTitle ? ` · ${selectedQueueItem.topicTitle}` : ''}
+                      {' · '}
+                      {selectedQueueItem.lessonTitle}
+                    </div>
+                    <h2 className="text-[18px] font-bold text-[#0F172A]">
+                      {selectedQueueItem.conceptTitle}
+                    </h2>
+                  </div>
 
-                    // User recall message — Border-only Chess.com rating!
-                    const ratingKey = (msg.chessRating ?? 'good') as ChessRatingId;
-                    const ratingSpec = CHESS_RATINGS[ratingKey] ?? CHESS_RATINGS.good;
-                    const isOpen = inspectedMsgId === msg.id;
-                    const isPostMastery = Boolean(msg.evaluation?.isPostMasteryFollowup);
-
-                    return (
-                      <div key={msg.id} className="flex flex-col items-end">
-                        <div className="relative max-w-[84%]">
-                          <div
-                            style={{ borderColor: ratingSpec.hex }}
-                            className={`px-3.5 py-2.5 border-2 text-[13px] leading-[1.5] select-text ${NORDIC.bubbleRadiusUser} ${NORDIC.userBubbleBg}`}
-                          >
-                            <div>{msg.content}</div>
-                            {msg.hasWhiteboard && msg.whiteboardPreviewDataUrl && (
-                              <button
-                                type="button"
-                                onClick={() => handleLoadSnapshot(msg)}
-                                className="mt-2 block group text-left rounded-md overflow-hidden border border-[#CBD5E1] hover:border-[#2563EB] transition-colors bg-white cursor-pointer select-none"
-                                title="Click to load this drawing back onto the Whiteboard"
-                              >
-                                <img
-                                  src={msg.whiteboardPreviewDataUrl}
-                                  alt="Whiteboard snapshot"
-                                  className="max-h-32 w-auto max-w-[240px] object-contain bg-white block"
-                                />
-                                <div className="px-2 py-1 bg-[#F8FAFC] border-t border-[#E2E8F0] flex items-center justify-between gap-2 text-[10px] font-medium text-[#475569] group-hover:text-[#2563EB]">
-                                  <span>Whiteboard snapshot</span>
-                                  <span>Click to load</span>
-                                </div>
-                              </button>
-                            )}
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              sfx.play('ui_click');
-                              setInspectedMsgId(isOpen ? null : msg.id);
-                            }}
-                            style={{ backgroundColor: ratingSpec.hex }}
-                            className={`absolute -top-2.5 -right-2.5 text-[11px] font-bold text-white font-mono-tabular flex items-center justify-center shadow-sm ring-2 ring-white hover:scale-105 transition-transform cursor-pointer select-none ${NORDIC.ratingBadgeShape}`}
-                            title={`Inspect ${ratingSpec.label} rationale`}
-                          >
-                            <ChessRatingGlyph ratingId={ratingKey} size="sm" />
-                          </button>
-                        </div>
-
-                        <div className="flex flex-wrap items-center justify-end gap-3 mt-1 pr-1 select-none">
-                          {isPostMastery ? (
-                            <span className="text-[11px] font-medium text-[#64748B]">Follow-up</span>
-                          ) : msg.marksTotal !== null ? (
-                            <span className="text-[11px] font-medium text-[#475569] font-mono-tabular">
-                              {msg.marksAwarded ?? 0}/{msg.marksTotal} marks
-                            </span>
-                          ) : null}
-                          {msg.gemsAwarded > 0 && (
-                            <span className="text-[11px] font-semibold text-[#0284C7] font-mono-tabular inline-flex items-center gap-0.5">
-                              <Gem className="w-3 h-3" />+{msg.gemsAwarded}
-                            </span>
-                          )}
-                          {msg.fsrsOutcome && (
-                            <span className="text-[11px] font-medium text-[#2563EB] font-mono-tabular inline-flex items-center gap-1">
-                              <Clock className="w-3 h-3" />
-                              FSRS {msg.fsrsOutcome.rating} · {msg.fsrsOutcome.nextIntervalLabel}
-                            </span>
-                          )}
-                          {msg.evaluation && (
-                            <button
-                              type="button"
-                              onClick={() => setInspectedMsgId(isOpen ? null : msg.id)}
-                              className="text-[11px] text-[#64748B] hover:text-[#0F172A] underline decoration-slate-300 underline-offset-2 cursor-pointer"
-                            >
-                              {isOpen ? 'Hide review' : 'Inspect rating'}
-                            </button>
-                          )}
-                        </div>
-
-                        {isOpen && msg.evaluation && (
-                          <div className={`mt-2 w-full max-w-[88%] p-3 text-left select-text ${NORDIC.popoverBg}`}>
-                            <div className="flex items-center justify-between gap-2 mb-1.5">
-                              <div className="flex items-center gap-2">
-                                <span
-                                  style={{ backgroundColor: ratingSpec.hex }}
-                                  className="px-1.5 py-0.5 rounded text-[11px] font-bold text-white font-mono-tabular leading-none select-none inline-flex items-center justify-center"
-                                >
-                                  <ChessRatingGlyph ratingId={ratingKey} size="sm" />
-                                </span>
-                                <span className="text-[12px] font-semibold text-[#0F172A]">
-                                  {ratingSpec.label}
-                                </span>
-                                {!isPostMastery && (
-                                  <span className="text-[11px] text-[#64748B] font-mono-tabular">
-                                    {msg.evaluation.marksAwarded}/{msg.evaluation.marksTotal} marks
-                                  </span>
-                                )}
-                              </div>
-
-                              <div className="flex items-center gap-1 select-none">
-                                {(() => {
-                                  const revId = `recall-review-${msg.id}`;
-                                  const revSpeaking =
-                                    playback.activeSourceId === revId &&
-                                    playback.status !== 'idle';
-                                  return (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        const text = `${ratingSpec.label}, ${msg.evaluation?.marksAwarded ?? 0} out of ${msg.evaluation?.marksTotal ?? 0} marks. ${msg.evaluation?.rationale ?? ''}`;
-                                        void toggleSpeakNarration(revId, text, settings, {
-                                          role: 'review',
-                                        });
-                                      }}
-                                      className={`h-6 w-6 inline-flex items-center justify-center rounded cursor-pointer transition-colors ${
-                                        revSpeaking
-                                          ? 'text-[#E11D48] bg-[#FFE4E6]'
-                                          : 'text-[#64748B] hover:text-[#2563EB] hover:bg-[#F1F5F9]'
-                                      }`}
-                                      title={revSpeaking ? 'Stop review' : 'Listen to marking review'}
-                                    >
-                                      {revSpeaking ? (
-                                        <Square className="w-2.5 h-2.5 fill-current" />
-                                      ) : (
-                                        <Volume2 className="w-3.5 h-3.5" />
-                                      )}
-                                    </button>
-                                  );
-                                })()}
-                                <button
-                                  type="button"
-                                  onClick={() => setInspectedMsgId(null)}
-                                  className="p-0.5 text-[#64748B] hover:text-[#0F172A] rounded cursor-pointer"
-                                  aria-label="Close rationale"
-                                >
-                                  <X className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            </div>
-
-                            <p className="text-[12px] text-[#334155] leading-snug mb-2">
-                              {msg.evaluation.rationale}
-                            </p>
-
-                            <ul className="space-y-1.5">
-                              {msg.evaluation.criteria.map((c) => (
-                                <li
-                                  key={c.index}
-                                  className="flex items-center gap-2 text-[11px] leading-snug"
-                                >
-                                  {c.cleared ? (
-                                    <CheckCircle2 className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
-                                  ) : (
-                                    <Lock className="w-3.5 h-3.5 text-[#94A3B8] shrink-0" />
-                                  )}
-                                  {c.obscured ? (
-                                    <div className="flex items-center gap-2 min-w-0">
-                                      <span
-                                        aria-hidden="true"
-                                        className="inline-block select-none pointer-events-none blur-[4.5px] opacity-60 text-[#475569] bg-slate-200/80 px-1.5 rounded-sm truncate"
-                                      >
-                                        {c.text}
-                                      </span>
-                                      <span className="text-[10px] text-[#64748B] shrink-0 select-none">
-                                        Hidden until explained
-                                      </span>
-                                    </div>
-                                  ) : (
-                                    <span className="text-[#0F172A]">{c.text}</span>
-                                  )}
-                                </li>
-                              ))}
-                            </ul>
-                          </div>
+                  {/* FSRS Memory Metrics Grid */}
+                  <div className="grid grid-cols-4 border border-[#E2E8F0] rounded-lg divide-x divide-[#E2E8F0] bg-[#F8FAFC]">
+                    <div className="p-3">
+                      <div className="text-[11px] text-[#64748B]">Retrievability</div>
+                      <div className="text-[16px] font-bold text-[#0F172A] font-mono-tabular mt-0.5">
+                        {selectedQueueItem.retrievabilityPct}%
+                      </div>
+                    </div>
+                    <div className="p-3">
+                      <div className="text-[11px] text-[#64748B]">Stability</div>
+                      <div className="text-[16px] font-bold text-[#0F172A] font-mono-tabular mt-0.5">
+                        {selectedQueueItem.stabilityDays}d
+                      </div>
+                    </div>
+                    <div className="p-3">
+                      <div className="text-[11px] text-[#64748B]">Difficulty</div>
+                      <div className="text-[16px] font-bold text-[#0F172A] font-mono-tabular mt-0.5">
+                        {selectedQueueItem.difficulty.toFixed(1)}
+                      </div>
+                    </div>
+                    <div className="p-3">
+                      <div className="text-[11px] text-[#64748B]">Reviews</div>
+                      <div className="text-[16px] font-bold text-[#0F172A] font-mono-tabular mt-0.5">
+                        {selectedQueueItem.reps}
+                        {selectedQueueItem.lapses > 0 && (
+                          <span className="text-[11px] text-[#E11D48] ml-1">
+                            ({selectedQueueItem.lapses}L)
+                          </span>
                         )}
-                      </div>
-                    );
-                  })}
-
-                  {/* Optimistic outgoing user message */}
-                  {pendingMsg && (
-                    <div className="flex flex-col items-end">
-                      <div className="max-w-[84%] px-3.5 py-2.5 border-2 border-[#CBD5E1] text-[13px] leading-[1.5] bg-white text-[#0F172A] rounded-[12px] rounded-tr-[4px]">
-                        <div>{pendingMsg.text}</div>
-                        {pendingMsg.whiteboardPreviewDataUrl && (
-                          <img
-                            src={pendingMsg.whiteboardPreviewDataUrl}
-                            alt="Attached whiteboard"
-                            className="mt-2 max-h-28 w-auto rounded border border-[#E2E8F0]"
-                          />
-                        )}
-                      </div>
-                      <span className="text-[10px] text-[#94A3B8] mt-1 pr-1 select-none">
-                        Grading recall &amp; scheduling FSRS...
-                      </span>
-                    </div>
-                  )}
-
-                  {submitting && (
-                    <div className="flex flex-col items-start max-w-[86%]">
-                      <div
-                        className={`px-3.5 py-2.5 text-[12px] text-[#64748B] inline-flex items-center gap-2.5 ${NORDIC.bubbleRadiusStudent} ${NORDIC.studentBubble}`}
-                      >
-                        <span className="inline-flex items-center gap-1">
-                          <span className="w-1.5 h-1.5 rounded-full bg-[#2563EB] animate-bounce [animation-delay:0ms]" />
-                          <span className="w-1.5 h-1.5 rounded-full bg-[#2563EB] animate-bounce [animation-delay:150ms]" />
-                          <span className="w-1.5 h-1.5 rounded-full bg-[#2563EB] animate-bounce [animation-delay:300ms]" />
-                        </span>
-                        <span>{agent.name} is checking your recall...</span>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Stepped Composer Timer Dock */}
-                <form
-                  onSubmit={(e) => void handleSubmitAnswer(e)}
-                  className={`shrink-0 ${NORDIC.composerOuter}`}
-                >
-                  {activeItem.firstAttemptDone && (
-                    <div className="mb-2 px-3 py-1.5 rounded-md bg-[#F0FDF4] border border-[#BBF7D0] flex items-center justify-between gap-3 text-[12px]">
-                      <span className="text-[#166534] font-medium truncate">
-                        {activeItem.fsrsOutcome
-                          ? `FSRS updated (${activeItem.fsrsOutcome.rating} · Next review ${activeItem.fsrsOutcome.nextIntervalLabel})`
-                          : 'Recall card graded — ready to continue.'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void handleAdvanceItem()}
-                        className="text-[#16A34A] hover:text-[#15803D] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                      >
-                        <span>{isFinalItem ? 'Finish Sprint' : 'Next Card'}</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  )}
-
-                  <div
-                    ref={gemOriginRef}
-                    className={`overflow-hidden transition-colors ${NORDIC.composerBox}`}
-                  >
-                    {showGemTimer && (
-                      <div
-                        className={`relative h-8 px-3 flex items-center justify-between gap-3 select-none ${NORDIC.timerBarBg}`}
-                      >
-                        <div className="flex items-center gap-3 shrink-0">
-                          <div
-                            className={`flex items-center gap-1.5 text-[12px] font-semibold font-mono-tabular ${stage.textColor}`}
-                          >
-                            <Timer className="w-3.5 h-3.5 shrink-0" />
-                            <span>{submitting ? 'Paused' : formatClock(secondsLeft)}</span>
-                          </div>
-                          <div className={`flex items-center gap-1 text-[11px] font-semibold font-mono-tabular ${stage.gemColor}`}>
-                            <Gem className="w-3 h-3 shrink-0" />
-                            <span>{stage.gemsLabel}</span>
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="hidden sm:flex items-center gap-1 font-mono-tabular">
-                            {TIER_PIPS.map((pip) => {
-                              const isCurrent = stage.tierIndex === pip.index;
-                              const isSpent = stage.tierIndex > pip.index;
-                              return (
-                                <span
-                                  key={pip.id}
-                                  className={`px-1.5 py-0.5 rounded text-[10px] leading-none ${
-                                    isCurrent
-                                      ? 'bg-white text-[#0F172A] font-semibold ring-1 ring-[#CBD5E1]'
-                                      : isSpent
-                                        ? 'text-[#94A3B8] line-through'
-                                        : 'text-[#64748B]'
-                                  }`}
-                                >
-                                  {pip.gems}
-                                </span>
-                              );
-                            })}
-                          </div>
-                          <span className="text-[11px] text-[#64748B] truncate">{stage.subnote}</span>
-                        </div>
-                        <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#E2E8F0]">
-                          <div
-                            className={`h-full transition-[width] duration-700 ease-linear ${stage.barColor}`}
-                            style={{ width: `${progressPct}%` }}
-                          />
-                        </div>
-                      </div>
-                    )}
-
-                    {strokes.length > 0 && (
-                      <div className="px-3 pt-1.5 flex items-center gap-1.5 text-[11px] text-[#2563EB] select-none">
-                        <PenTool className="w-3 h-3" />
-                        <span>Whiteboard edits automatically attached</span>
-                      </div>
-                    )}
-
-                    <div className="px-3 py-2 flex items-end gap-2 bg-white">
-                      <textarea
-                        rows={2}
-                        value={draft}
-                        onChange={(e) => setDraft(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && !e.shiftKey) {
-                            e.preventDefault();
-                            void handleSubmitAnswer();
-                          }
-                        }}
-                        placeholder="Type your concise exam-grade recall answer..."
-                        className="flex-1 min-w-0 resize-none bg-transparent outline-none text-[13px] leading-snug text-[#0F172A] placeholder:text-[#94A3B8]"
-                      />
-                      <div className="flex items-center gap-1.5 shrink-0 pb-0.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            sfx.play('ui_click');
-                            setDraft((p) => `${p}${p.endsWith(' ') || !p ? '' : ' '}λ = `);
-                          }}
-                          className={`h-8 w-8 inline-flex items-center justify-center cursor-pointer ${NORDIC.ghostBtn}`}
-                          title="Insert physics/math symbol"
-                        >
-                          <Sigma className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="submit"
-                          disabled={!draft.trim() || submitting}
-                          className={`h-8 px-3.5 inline-flex items-center gap-1.5 text-[12px] font-semibold disabled:opacity-40 cursor-pointer ${NORDIC.primaryBtn}`}
-                        >
-                          <span>Submit</span>
-                          <SendHorizontal className="w-3.5 h-3.5" />
-                        </button>
                       </div>
                     </div>
                   </div>
-                </form>
-              </div>
 
-              {showWhiteboard && (
-                <div className="w-[44%] h-full min-w-0 bg-white flex flex-col overflow-hidden">
-                  <WhiteboardPane
-                    ref={whiteboardRef}
-                    conceptLabel={`Recall ${session.currentItemIndex + 1}`}
-                    isPrimary={false}
-                    onSwapFocus={() => setShowWhiteboard(false)}
-                    strokes={strokes}
-                    setStrokes={setStrokes}
-                    statusNotice={boardNotice}
-                  />
+                  <div className="border border-[#E2E8F0] rounded-lg p-4 bg-white space-y-3">
+                    <div className="flex items-center justify-between text-[12px]">
+                      <span className="text-[#475569] inline-flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5 text-[#64748B]" />
+                        Next scheduled recall
+                      </span>
+                      <span
+                        className={`font-semibold font-mono-tabular ${
+                          selectedQueueItem.isDue ? 'text-[#E11D48]' : 'text-[#0F172A]'
+                        }`}
+                      >
+                        {selectedQueueItem.dueLabel}
+                      </span>
+                    </div>
+                    <p className="text-[12px] text-[#475569] leading-relaxed">
+                      Starting a recall sprint opens the full-width Dual-Agent Teaching Arena
+                      with {studentAgent.name}, your interactive Whiteboard, and{' '}
+                      {mentorAgent.name} grading &amp; coaching via Socratic guidance.
+                    </p>
+                    <div className="flex items-center gap-2 pt-1">
+                      {isActiveSprint ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            sfx.play('nav_switch');
+                            setInArena(true);
+                          }}
+                          className={`h-8 px-4 inline-flex items-center gap-1.5 text-[12px] font-semibold cursor-pointer ${NORDIC.primaryBtn}`}
+                        >
+                          <Play className="w-3.5 h-3.5" />
+                          <span>Resume Active Sprint</span>
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            disabled={startingSprint}
+                            onClick={() => void handleStartSprint([selectedQueueItem.conceptId])}
+                            className={`h-8 px-4 inline-flex items-center gap-1.5 text-[12px] font-semibold cursor-pointer ${NORDIC.primaryBtn}`}
+                          >
+                            <Zap className="w-3.5 h-3.5" />
+                            <span>
+                              {startingSprint ? 'Crafting...' : 'Practice This Concept'}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={startingSprint}
+                            onClick={() => void handleStartSprint()}
+                            className={`h-8 px-4 inline-flex items-center gap-1.5 text-[12px] font-semibold cursor-pointer ${NORDIC.secondaryBtn}`}
+                          >
+                            <span>Start 5-Min Recall Sprint</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="h-full flex items-center justify-center text-center max-w-sm mx-auto">
+                  <div className="space-y-3">
+                    <Brain className="w-8 h-8 text-[#94A3B8] mx-auto" />
+                    <h3 className="text-[14px] font-semibold text-[#0F172A]">
+                      Ready when you are
+                    </h3>
+                    <p className="text-[12px] text-[#64748B] leading-relaxed">
+                      Complete a Teach step inside any lesson to add concepts into your FSRS
+                      spaced-repetition queue.
+                    </p>
+                  </div>
                 </div>
               )}
             </div>
           </div>
         )}
       </section>
-
-      {/* Flying Gem Animation Layer */}
-      <AnimatePresence>
-        {flyingGems.map((burst) => (
-          <div
-            key={burst.id}
-            className="fixed inset-0 pointer-events-none z-50 overflow-hidden"
-          >
-            {[0, 1, 2].map((idx) => (
-              <motion.div
-                key={idx}
-                initial={{
-                  x: burst.fromX + idx * 10 - 10,
-                  y: burst.fromY,
-                  scale: 0.9,
-                  opacity: 1,
-                }}
-                animate={{
-                  x: burst.toX,
-                  y: burst.toY,
-                  scale: [1.15, 1.0, 0.55],
-                  opacity: [1, 1, 0],
-                }}
-                transition={{
-                  duration: 0.65,
-                  delay: idx * 0.06,
-                  ease: [0.22, 1, 0.36, 1],
-                }}
-                className="fixed top-0 left-0 inline-flex items-center gap-0.5 text-[#0284C7] font-mono-tabular font-bold text-[12px] drop-shadow-sm"
-              >
-                <Gem className="w-4 h-4 fill-[#38BDF8]/40" />
-                {idx === 0 && <span>+{burst.amount}</span>}
-              </motion.div>
-            ))}
-          </div>
-        ))}
-      </AnimatePresence>
     </div>
   );
 }

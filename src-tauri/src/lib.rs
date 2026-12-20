@@ -72,6 +72,7 @@ pub fn run() {
             commands::get_consolidation_queue,
             commands::start_consolidation_session,
             commands::submit_consolidation_answer,
+            commands::send_consolidation_mentor_message,
             commands::advance_consolidation_item,
             commands::sync_consolidation_timer,
             commands::cancel_consolidation_session,
