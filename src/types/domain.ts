@@ -580,6 +580,108 @@ export interface ConsolidationQueueView {
   activeSession: ConsolidationSessionView | null;
 }
 
+// ============================================================================
+// MILESTONE 6 — GAMIFICATION, CHESTS, GEM SHOP & 2D CHARACTER CREATOR
+// ============================================================================
+
+export interface ShopItemDto {
+  id: string;
+  category: 'consumable' | 'student_agent' | 'mentor_agent' | 'avatar_cosmetic';
+  name: string;
+  subtitle: string;
+  description: string;
+  priceGems: number;
+  cosmeticSlot: string | null;
+  cosmeticValue: string | null;
+  multiplier: number | null;
+  durationMinutes: number | null;
+}
+
+export interface PendingChestDto {
+  id: string;
+  chestSource: 'daily_streak' | 'level_milestone' | string;
+  label: string;
+  milestoneLevel: number | null;
+  createdAt: string;
+}
+
+export interface InventoryBoostDto {
+  id: string;
+  itemType: string;
+  label: string;
+  multiplier: number;
+  durationMinutes: number;
+  rarity: 'common' | 'rare' | 'epic' | 'legendary' | string;
+  acquiredAt: string;
+}
+
+export interface ChestHistoryDto {
+  id: string;
+  chestSource: string;
+  rarity: 'common' | 'rare' | 'epic' | 'legendary' | string;
+  rewardType: string;
+  rewardSummary: string;
+  openedAt: string;
+}
+
+export interface LevelMilestoneDto {
+  level: number;
+  label: string;
+  status: 'claimed' | 'ready' | 'locked' | string;
+  pendingChestId: string | null;
+}
+
+export interface GamificationStateDto {
+  pendingChests: PendingChestDto[];
+  inventoryBoosts: InventoryBoostDto[];
+  unlockedItemIds: string[];
+  shopCatalog: ShopItemDto[];
+  milestones: LevelMilestoneDto[];
+  recentChests: ChestHistoryDto[];
+  bestStreak: number;
+  streakFreezeNotice: string | null;
+  weekActivity: boolean[];
+  completedToday: boolean;
+}
+
+export interface OpenChestRewardDto {
+  chestId: string;
+  chestSource: string;
+  chestLabel: string;
+  rarity: 'common' | 'rare' | 'epic' | 'legendary' | string;
+  rewardType: string;
+  gemsAwarded: number;
+  boostItem: InventoryBoostDto | null;
+  streakFreezeGranted: boolean;
+  conversionNotice: string | null;
+  headline: string;
+  detail: string;
+}
+
+export interface RatingCountDto {
+  ratingId: string;
+  count: number;
+}
+
+export interface StreakCalendarDayDto {
+  date: string;
+  level: number;
+  frozen: boolean;
+  sessions: number;
+}
+
+export interface ProfileStatsDto {
+  totalExplanationsGraded: number;
+  totalLessonsCompleted: number;
+  totalConsolidationsCompleted: number;
+  currentStreak: number;
+  bestStreak: number;
+  ratingCounts: RatingCountDto[];
+  calendarDays: StreakCalendarDayDto[];
+  milestones: LevelMilestoneDto[];
+  unlockedItemIds: string[];
+}
+
 export const DEFAULT_AVATAR_CONFIG: AvatarConfig = {
   skin: 'light',
   face: 'smile',

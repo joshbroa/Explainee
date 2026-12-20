@@ -4,7 +4,9 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import {
   ActiveTeachSnapshot,
   AssetKind,
+  AvatarConfig,
   BootstrapState,
+  ChestHistoryDto,
   CliToolStatus,
   ConceptRecord,
   ConsolidationItemView,
@@ -24,20 +26,26 @@ import {
   CreateTopicInput,
   DEFAULT_AVATAR_CONFIG,
   FsrsOutcome,
+  GamificationStateDto,
   GeneratedLessonResult,
   GenerateLessonInput,
   ImportArchiveResult,
+  InventoryBoostDto,
   KeySlotStatus,
   LessonRecord,
   LessonSessionView,
   LessonStep,
   LocalModelDiscovery,
   McpServerStatus,
+  OpenChestRewardDto,
+  PendingChestDto,
+  ProfileStatsDto,
   ProviderHealth,
   QuestionBankItem,
   RatingEvaluation,
   RedactedCriterion,
   SessionMessageDto,
+  ShopItemDto,
   SynthesizeTtsResult,
   TopicRecord,
   TranscribeSttResult,
@@ -2552,5 +2560,714 @@ export async function cancelConsolidationSession(sessionId: string): Promise<voi
     session.status = 'cancelled';
     writeBrowserConsolidation(session);
   }
+}
+
+// ============================================================================
+// MILESTONE 6 — GAMIFICATION, CHESTS, GEM SHOP & 2D CHARACTER CREATOR
+// ============================================================================
+
+const BROWSER_GAMIFICATION_KEY = 'explainee_browser_gamification_v1';
+
+interface BrowserGamificationStore {
+  pendingChests: PendingChestDto[];
+  inventoryBoosts: InventoryBoostDto[];
+  unlockedItemIds: string[];
+  recentChests: ChestHistoryDto[];
+  bestStreak: number;
+  streakFreezeNotice: string | null;
+}
+
+const BROWSER_SHOP_CATALOG: ShopItemDto[] = [
+  {
+    id: 'streak_freeze',
+    category: 'consumable',
+    name: 'Streak Freeze',
+    subtitle: 'Auto-protects 1 missed day (max 2 stored)',
+    description: 'Automatically prevents your daily streak from resetting if you miss a calendar day.',
+    priceGems: 120,
+    cosmeticSlot: null,
+    cosmeticValue: null,
+    multiplier: null,
+    durationMinutes: null,
+  },
+  {
+    id: 'boost_1_5x_30m',
+    category: 'consumable',
+    name: '1.5x XP & Gem Boost (30m)',
+    subtitle: 'Common Boost · Stored in Inventory',
+    description: 'Multiplies all earned XP and Gems by 1.5x for 30 minutes once activated.',
+    priceGems: 70,
+    cosmeticSlot: null,
+    cosmeticValue: null,
+    multiplier: 1.5,
+    durationMinutes: 30,
+  },
+  {
+    id: 'boost_2x_30m',
+    category: 'consumable',
+    name: '2x XP & Gem Boost (30m)',
+    subtitle: 'Rare Boost · Stored in Inventory',
+    description: 'Doubles all earned XP and Gems across Lessons and Consolidation for 30 minutes.',
+    priceGems: 110,
+    cosmeticSlot: null,
+    cosmeticValue: null,
+    multiplier: 2.0,
+    durationMinutes: 30,
+  },
+  {
+    id: 'boost_3x_30m',
+    category: 'consumable',
+    name: '3x XP & Gem Surge (30m)',
+    subtitle: 'Epic Boost · Stored in Inventory',
+    description: 'Triples all earned XP and Gems for 30 minutes of high-intensity revision.',
+    priceGems: 190,
+    cosmeticSlot: null,
+    cosmeticValue: null,
+    multiplier: 3.0,
+    durationMinutes: 30,
+  },
+  {
+    id: 'alex',
+    category: 'student_agent',
+    name: 'Alex',
+    subtitle: 'Curious Peer',
+    description: 'Starter study partner who asks natural, syllabus-aligned conceptual questions.',
+    priceGems: 0,
+    cosmeticSlot: null,
+    cosmeticValue: null,
+    multiplier: null,
+    durationMinutes: null,
+  },
+  {
+    id: 'quacksworth',
+    category: 'student_agent',
+    name: 'Quacksworth',
+    subtitle: 'Photorealistic Rubber Duck',
+    description: 'Classic rubber-duck listener for crisp Feynman explanations; subtle squeak on Brilliant moves.',
+    priceGems: 150,
+    cosmeticSlot: null,
+    cosmeticValue: null,
+    multiplier: null,
+    durationMinutes: null,
+  },
+  {
+    id: 'barnaby',
+    category: 'student_agent',
+    name: 'Barnaby',
+    subtitle: 'Sleepy Owl',
+    description: "Nocturnal thinker who persistently probes the fundamental 'why' behind every mechanism.",
+    priceGems: 220,
+    cosmeticSlot: null,
+    cosmeticValue: null,
+    multiplier: null,
+    durationMinutes: null,
+  },
+  {
+    id: 'mittens',
+    category: 'student_agent',
+    name: 'Mittens',
+    subtitle: 'Skeptical Cat',
+    description: 'Immediately challenges hand-waving, vague wording, and imprecise physical logic.',
+    priceGems: 280,
+    cosmeticSlot: null,
+    cosmeticValue: null,
+    multiplier: null,
+    durationMinutes: null,
+  },
+  {
+    id: 'bit0',
+    category: 'student_agent',
+    name: 'Bit-0',
+    subtitle: 'Literal Tiny Robot',
+    description: 'Interprets every statement literally to expose skipped steps and unstated assumptions.',
+    priceGems: 340,
+    cosmeticSlot: null,
+    cosmeticValue: null,
+    multiplier: null,
+    durationMinutes: null,
+  },
+  {
+    id: 'archibald',
+    category: 'student_agent',
+    name: 'Archibald',
+    subtitle: 'Victorian Time-Traveller',
+    description: 'Puzzled by modern jargon — forces crystal-clear analogies and plain first principles.',
+    priceGems: 420,
+    cosmeticSlot: null,
+    cosmeticValue: null,
+    multiplier: null,
+    durationMinutes: null,
+  },
+  {
+    id: 'coach_vera',
+    category: 'mentor_agent',
+    name: 'Coach Vera',
+    subtitle: 'Warm Strategist',
+    description: 'Starter Socratic mentor focused on calm scaffolding and structured mark-scheme mastery.',
+    priceGems: 0,
+    cosmeticSlot: null,
+    cosmeticValue: null,
+    multiplier: null,
+    durationMinutes: null,
+  },
+  {
+    id: 'magnus_bot',
+    category: 'mentor_agent',
+    name: 'GM Magnus-Bot',
+    subtitle: 'Chess Tactician',
+    description: 'Crisp move-by-move analytical framing that spots tactical inaccuracies fast.',
+    priceGems: 240,
+    cosmeticSlot: null,
+    cosmeticValue: null,
+    multiplier: null,
+    durationMinutes: null,
+  },
+  {
+    id: 'socrates_jr',
+    category: 'mentor_agent',
+    name: 'Socrates Jr.',
+    subtitle: 'Philosopher',
+    description: 'Pure Socratic questioning that leads you to derive each missing step independently.',
+    priceGems: 280,
+    cosmeticSlot: null,
+    cosmeticValue: null,
+    multiplier: null,
+    durationMinutes: null,
+  },
+  {
+    id: 'dr_spark',
+    category: 'mentor_agent',
+    name: 'Dr. Spark',
+    subtitle: 'Lab Professor',
+    description: 'Energetic real-world intuition builders and vivid mental lab experiments.',
+    priceGems: 320,
+    cosmeticSlot: null,
+    cosmeticValue: null,
+    multiplier: null,
+    durationMinutes: null,
+  },
+  {
+    id: 'sterling',
+    category: 'mentor_agent',
+    name: 'Chief Examiner Sterling',
+    subtitle: 'Strict Marker',
+    description: 'Laser-focused on exact exam-board command words, units, and tight precision.',
+    priceGems: 380,
+    cosmeticSlot: null,
+    cosmeticValue: null,
+    multiplier: null,
+    durationMinutes: null,
+  },
+  {
+    id: 'cosmetic:glasses:cobalt',
+    category: 'avatar_cosmetic',
+    name: 'Cobalt Rim Glasses',
+    subtitle: 'Avatar Glasses',
+    description: 'Precision Nordic Cobalt eyewear frames for your 2D vector scholar.',
+    priceGems: 65,
+    cosmeticSlot: 'glasses',
+    cosmeticValue: 'cobalt',
+    multiplier: null,
+    durationMinutes: null,
+  },
+  {
+    id: 'cosmetic:glasses:aviator',
+    category: 'avatar_cosmetic',
+    name: 'Studio Aviator Glasses',
+    subtitle: 'Avatar Glasses',
+    description: 'Tinted slate-rimmed studio aviators for effortless exam composure.',
+    priceGems: 80,
+    cosmeticSlot: 'glasses',
+    cosmeticValue: 'aviator',
+    multiplier: null,
+    durationMinutes: null,
+  },
+  {
+    id: 'cosmetic:hat:headphones',
+    category: 'avatar_cosmetic',
+    name: 'Studio Headphones',
+    subtitle: 'Avatar Headwear',
+    description: 'Over-ear acoustic studio cans with cobalt accent strips.',
+    priceGems: 85,
+    cosmeticSlot: 'hat',
+    cosmeticValue: 'headphones',
+    multiplier: null,
+    durationMinutes: null,
+  },
+  {
+    id: 'cosmetic:hat:beret',
+    category: 'avatar_cosmetic',
+    name: 'Scholar Beret',
+    subtitle: 'Avatar Headwear',
+    description: 'Classic indigo academic beret for effortless Feynman flair.',
+    priceGems: 95,
+    cosmeticSlot: 'hat',
+    cosmeticValue: 'beret',
+    multiplier: null,
+    durationMinutes: null,
+  },
+  {
+    id: 'cosmetic:hat:gradCap',
+    category: 'avatar_cosmetic',
+    name: 'Graduation Cap',
+    subtitle: 'Avatar Headwear',
+    description: 'Academic mortarboard with gold tassel celebrating concept mastery.',
+    priceGems: 135,
+    cosmeticSlot: 'hat',
+    cosmeticValue: 'gradCap',
+    multiplier: null,
+    durationMinutes: null,
+  },
+  {
+    id: 'cosmetic:outfit:slateBlazer',
+    category: 'avatar_cosmetic',
+    name: 'Nordic Slate Blazer',
+    subtitle: 'Avatar Outfit',
+    description: "Tailored slate lapel blazer inspired by Coach Vera's study attire.",
+    priceGems: 110,
+    cosmeticSlot: 'outfit',
+    cosmeticValue: 'slateBlazer',
+    multiplier: null,
+    durationMinutes: null,
+  },
+  {
+    id: 'cosmetic:outfit:indigoKnit',
+    category: 'avatar_cosmetic',
+    name: 'Indigo Knit Crew',
+    subtitle: 'Avatar Outfit',
+    description: 'Crisp deep-indigo studio knit sweater for long study sessions.',
+    priceGems: 90,
+    cosmeticSlot: 'outfit',
+    cosmeticValue: 'indigoKnit',
+    multiplier: null,
+    durationMinutes: null,
+  },
+  {
+    id: 'cosmetic:outfit:varsity',
+    category: 'avatar_cosmetic',
+    name: 'Nordic Varsity Jacket',
+    subtitle: 'Avatar Outfit',
+    description: 'Obsidian-and-frost scholar varsity jacket with cobalt trim.',
+    priceGems: 130,
+    cosmeticSlot: 'outfit',
+    cosmeticValue: 'varsity',
+    multiplier: null,
+    durationMinutes: null,
+  },
+  {
+    id: 'cosmetic:deskPet:cat',
+    category: 'avatar_cosmetic',
+    name: 'Grey Desk Cat',
+    subtitle: 'Avatar Desk Pet',
+    description: 'A watchful Nordic grey cat perched beside your portrait.',
+    priceGems: 125,
+    cosmeticSlot: 'deskPet',
+    cosmeticValue: 'cat',
+    multiplier: null,
+    durationMinutes: null,
+  },
+  {
+    id: 'cosmetic:deskPet:bot',
+    category: 'avatar_cosmetic',
+    name: 'Pocket Automaton',
+    subtitle: 'Avatar Desk Pet',
+    description: 'Mini cyan-eyed Bit-0 desk companion inside your avatar frame.',
+    priceGems: 140,
+    cosmeticSlot: 'deskPet',
+    cosmeticValue: 'bot',
+    multiplier: null,
+    durationMinutes: null,
+  },
+  {
+    id: 'cosmetic:deskPet:fox',
+    category: 'avatar_cosmetic',
+    name: 'Tiny Study Fox',
+    subtitle: 'Avatar Desk Pet',
+    description: 'Clever pocket fox companion keeping watch beside your notes.',
+    priceGems: 150,
+    cosmeticSlot: 'deskPet',
+    cosmeticValue: 'fox',
+    multiplier: null,
+    durationMinutes: null,
+  },
+  {
+    id: 'cosmetic:hairColor:indigo',
+    category: 'avatar_cosmetic',
+    name: 'Midnight Blue Hair Dye',
+    subtitle: 'Avatar Hair Colour',
+    description: 'Deep cobalt-midnight hair tone with bright electric highlights.',
+    priceGems: 70,
+    cosmeticSlot: 'hairColor',
+    cosmeticValue: 'indigo',
+    multiplier: null,
+    durationMinutes: null,
+  },
+  {
+    id: 'cosmetic:hairColor:teal',
+    category: 'avatar_cosmetic',
+    name: 'Nordic Teal Hair Dye',
+    subtitle: 'Avatar Hair Colour',
+    description: 'Glacier-teal hair highlight tone matching Brilliant move ratings.',
+    priceGems: 75,
+    cosmeticSlot: 'hairColor',
+    cosmeticValue: 'teal',
+    multiplier: null,
+    durationMinutes: null,
+  },
+  {
+    id: 'cosmetic:backdrop:glacierTeal',
+    category: 'avatar_cosmetic',
+    name: 'Glacier Teal Backdrop',
+    subtitle: 'Avatar Backdrop',
+    description: 'Cool luminous glacier-teal gradient backdrop with studio rings.',
+    priceGems: 75,
+    cosmeticSlot: 'backdrop',
+    cosmeticValue: 'glacierTeal',
+    multiplier: null,
+    durationMinutes: null,
+  },
+  {
+    id: 'cosmetic:backdrop:aurora',
+    category: 'avatar_cosmetic',
+    name: 'Aurora Cobalt Backdrop',
+    subtitle: 'Avatar Backdrop',
+    description: 'Radiant Nordic sky-and-cobalt gradient backdrop with luminous rings.',
+    priceGems: 95,
+    cosmeticSlot: 'backdrop',
+    cosmeticValue: 'aurora',
+    multiplier: null,
+    durationMinutes: null,
+  },
+];
+
+function readBrowserGamification(): BrowserGamificationStore {
+  try {
+    const raw = localStorage.getItem(BROWSER_GAMIFICATION_KEY);
+    if (raw) return JSON.parse(raw) as BrowserGamificationStore;
+  } catch {
+    // ignore
+  }
+  const initial: BrowserGamificationStore = {
+    pendingChests: [
+      {
+        id: 'demo-daily-chest-1',
+        chestSource: 'daily_streak',
+        label: 'Day 1 Daily Chest',
+        milestoneLevel: null,
+        createdAt: new Date().toISOString(),
+      },
+    ],
+    inventoryBoosts: [
+      {
+        id: 'demo-boost-1',
+        itemType: 'boost_2x_30m',
+        label: '2x XP & Gem Boost · 30m',
+        multiplier: 2.0,
+        durationMinutes: 30,
+        rarity: 'rare',
+        acquiredAt: new Date().toISOString(),
+      },
+    ],
+    unlockedItemIds: ['alex', 'coach_vera'],
+    recentChests: [],
+    bestStreak: 3,
+    streakFreezeNotice: null,
+  };
+  localStorage.setItem(BROWSER_GAMIFICATION_KEY, JSON.stringify(initial));
+  return initial;
+}
+
+function writeBrowserGamification(g: BrowserGamificationStore) {
+  localStorage.setItem(BROWSER_GAMIFICATION_KEY, JSON.stringify(g));
+}
+
+export async function getGamificationState(): Promise<GamificationStateDto> {
+  if (isTauriRuntime()) {
+    return invoke<GamificationStateDto>('get_gamification_state');
+  }
+  const g = readBrowserGamification();
+  const store = readBrowserStore();
+  const lv = store.bootstrap.profile.level;
+  const milestones = [5, 10, 15, 20].map((m) => ({
+    level: m,
+    label: m % 20 === 0 ? 'Legendary Milestone Chest' : m % 10 === 0 ? 'Epic Milestone Chest' : 'Level Milestone Chest',
+    status: lv >= m ? 'claimed' : 'locked',
+    pendingChestId: null,
+  }));
+  return {
+    pendingChests: g.pendingChests,
+    inventoryBoosts: g.inventoryBoosts,
+    unlockedItemIds: g.unlockedItemIds,
+    shopCatalog: BROWSER_SHOP_CATALOG,
+    milestones,
+    recentChests: g.recentChests,
+    bestStreak: Math.max(g.bestStreak, store.bootstrap.profile.streakCount),
+    streakFreezeNotice: g.streakFreezeNotice,
+    weekActivity: [true, true, false, true, false, false, false],
+    completedToday: true,
+  };
+}
+
+export async function openChest(chestId: string): Promise<OpenChestRewardDto> {
+  if (isTauriRuntime()) {
+    return invoke<OpenChestRewardDto>('open_chest', { chestId });
+  }
+  const g = readBrowserGamification();
+  const chest = g.pendingChests.find((c) => c.id === chestId);
+  if (!chest) throw new Error('Chest not found');
+  g.pendingChests = g.pendingChests.filter((c) => c.id !== chestId);
+
+  const roll = Math.floor(Math.random() * 100);
+  const store = readBrowserStore();
+  const now = new Date().toISOString();
+  let rarity: 'common' | 'rare' | 'epic' | 'legendary' = 'rare';
+  let gemsAwarded = 25;
+  let boostItem: InventoryBoostDto | null = null;
+  let rewardType = 'boost';
+  let headline = '2x XP & Gem Boost · 30m';
+  let detail = 'Includes +25 bonus Gems. Activate now or save for your next study block.';
+  let streakFreezeGranted = false;
+  let conversionNotice: string | null = null;
+
+  if (roll < 55) {
+    rarity = 'common';
+    gemsAwarded = 60;
+    rewardType = 'gems';
+    headline = '+60 Bonus Gems';
+    detail = 'Added directly to your Gem Vault for unlockable agents & cosmetics.';
+  } else if (roll < 88) {
+    rarity = 'rare';
+    boostItem = {
+      id: makeUuid(),
+      itemType: 'boost_2x_30m',
+      label: '2x XP & Gem Boost · 30m',
+      multiplier: 2.0,
+      durationMinutes: 30,
+      rarity: 'rare',
+      acquiredAt: now,
+    };
+  } else if (roll < 97) {
+    rarity = 'epic';
+    gemsAwarded = 45;
+    boostItem = {
+      id: makeUuid(),
+      itemType: 'boost_3x_30m',
+      label: '3x XP & Gem Boost · 30m',
+      multiplier: 3.0,
+      durationMinutes: 30,
+      rarity: 'epic',
+      acquiredAt: now,
+    };
+    headline = boostItem.label;
+    detail = 'Includes +45 bonus Gems. Activate now or save for later.';
+  } else {
+    rarity = 'legendary';
+    gemsAwarded = 100;
+    boostItem = {
+      id: makeUuid(),
+      itemType: 'boost_3x_60m',
+      label: '3x XP & Gem Boost · 60m',
+      multiplier: 3.0,
+      durationMinutes: 60,
+      rarity: 'legendary',
+      acquiredAt: now,
+    };
+    headline = boostItem.label;
+    detail = 'Includes +100 bonus Gems. Activate now or save for later.';
+  }
+
+  if (boostItem) g.inventoryBoosts.unshift(boostItem);
+  store.bootstrap.profile.gems += gemsAwarded;
+  writeBrowserStore(store);
+
+  g.recentChests.unshift({
+    id: makeUuid(),
+    chestSource: chest.chestSource,
+    rarity,
+    rewardType,
+    rewardSummary: headline,
+    openedAt: now,
+  });
+  writeBrowserGamification(g);
+
+  return {
+    chestId,
+    chestSource: chest.chestSource,
+    chestLabel: chest.label,
+    rarity,
+    rewardType,
+    gemsAwarded,
+    boostItem,
+    streakFreezeGranted,
+    conversionNotice,
+    headline,
+    detail,
+  };
+}
+
+export async function activateInventoryBoost(inventoryItemId: string): Promise<BootstrapState> {
+  if (isTauriRuntime()) {
+    return invoke<BootstrapState>('activate_inventory_boost', { inventoryItemId });
+  }
+  const g = readBrowserGamification();
+  const boost = g.inventoryBoosts.find((b) => b.id === inventoryItemId);
+  if (!boost) throw new Error('Boost not found');
+  g.inventoryBoosts = g.inventoryBoosts.filter((b) => b.id !== inventoryItemId);
+  writeBrowserGamification(g);
+
+  const store = readBrowserStore();
+  store.bootstrap.profile.activeBoostMultiplier = Math.max(
+    store.bootstrap.profile.activeBoostMultiplier,
+    boost.multiplier,
+  );
+  store.bootstrap.profile.activeBoostExpiresAt = new Date(
+    Date.now() + boost.durationMinutes * 60_000,
+  ).toISOString();
+  writeBrowserStore(store);
+  return store.bootstrap;
+}
+
+export async function purchaseShopItem(itemId: string): Promise<BootstrapState> {
+  if (isTauriRuntime()) {
+    return invoke<BootstrapState>('purchase_shop_item', { itemId });
+  }
+  const item = BROWSER_SHOP_CATALOG.find((i) => i.id === itemId);
+  if (!item) throw new Error('Unknown shop item');
+  const store = readBrowserStore();
+  const g = readBrowserGamification();
+  if (store.bootstrap.profile.gems < item.priceGems) {
+    throw new Error('Not enough Gems');
+  }
+  if (item.id === 'streak_freeze' && store.bootstrap.profile.streakFreezes >= 2) {
+    throw new Error('Streak Freeze slots are already full (2/2)');
+  }
+  store.bootstrap.profile.gems -= item.priceGems;
+
+  if (item.category === 'consumable') {
+    if (item.id === 'streak_freeze') {
+      store.bootstrap.profile.streakFreezes += 1;
+    } else if (item.multiplier && item.durationMinutes) {
+      g.inventoryBoosts.unshift({
+        id: makeUuid(),
+        itemType: item.id,
+        label: item.name,
+        multiplier: item.multiplier,
+        durationMinutes: item.durationMinutes,
+        rarity: item.multiplier >= 3 ? 'epic' : item.multiplier >= 2 ? 'rare' : 'common',
+        acquiredAt: new Date().toISOString(),
+      });
+    }
+  } else {
+    if (!g.unlockedItemIds.includes(item.id)) {
+      g.unlockedItemIds.push(item.id);
+    }
+    if (item.category === 'student_agent') {
+      store.bootstrap.profile.activeStudentAgentId = item.id;
+    } else if (item.category === 'mentor_agent') {
+      store.bootstrap.profile.activeMentorAgentId = item.id;
+    }
+  }
+  writeBrowserGamification(g);
+  writeBrowserStore(store);
+  return store.bootstrap;
+}
+
+export async function equipAgent(
+  role: 'student' | 'mentor',
+  agentId: string,
+): Promise<BootstrapState> {
+  if (isTauriRuntime()) {
+    return invoke<BootstrapState>('equip_agent', { role, agentId });
+  }
+  const store = readBrowserStore();
+  if (role === 'student') {
+    store.bootstrap.profile.activeStudentAgentId = agentId;
+  } else {
+    store.bootstrap.profile.activeMentorAgentId = agentId;
+  }
+  writeBrowserStore(store);
+  return store.bootstrap;
+}
+
+export async function updateAvatarConfig(avatarConfig: AvatarConfig): Promise<BootstrapState> {
+  if (isTauriRuntime()) {
+    return invoke<BootstrapState>('update_avatar_config', { avatarConfig });
+  }
+  const store = readBrowserStore();
+  store.bootstrap.profile.avatarConfig = avatarConfig;
+  writeBrowserStore(store);
+  return store.bootstrap;
+}
+
+export async function getProfileStats(): Promise<ProfileStatsDto> {
+  if (isTauriRuntime()) {
+    return invoke<ProfileStatsDto>('get_profile_stats');
+  }
+  const store = readBrowserStore();
+  const g = readBrowserGamification();
+  const ratingOrder = [
+    'brilliant',
+    'great',
+    'tricky',
+    'best',
+    'excellent',
+    'good',
+    'book',
+    'inaccuracy',
+    'mistake',
+    'blunder',
+  ];
+  const counts: Record<string, number> = {};
+  for (const s of Object.values(readBrowserSessions())) {
+    for (const m of s.messages) {
+      if (m.senderRole === 'user' && m.chessRating) {
+        counts[m.chessRating] = (counts[m.chessRating] ?? 0) + 1;
+      }
+    }
+  }
+  const cons = readBrowserConsolidation();
+  if (cons) {
+    for (const m of cons.messages) {
+      if (m.senderRole === 'user' && m.chessRating) {
+        counts[m.chessRating] = (counts[m.chessRating] ?? 0) + 1;
+      }
+    }
+  }
+  const ratingCounts = ratingOrder.map((ratingId) => ({
+    ratingId,
+    count: counts[ratingId] ?? 0,
+  }));
+  const totalExplanationsGraded = ratingCounts.reduce((acc, r) => acc + r.count, 0);
+  const calendarDays = Array.from({ length: 70 }, (_, idx) => {
+    const d = new Date(Date.now() - (69 - idx) * 86_400_000).toISOString().slice(0, 10);
+    const level = idx >= 66 ? 2 : idx % 5 === 0 ? 1 : 0;
+    return { date: d, level, frozen: idx === 65, sessions: level };
+  });
+  return {
+    totalExplanationsGraded,
+    totalLessonsCompleted: store.lessons.filter((l) => l.status === 'completed').length,
+    totalConsolidationsCompleted: 1,
+    currentStreak: store.bootstrap.profile.streakCount,
+    bestStreak: g.bestStreak,
+    ratingCounts,
+    calendarDays,
+    milestones: [5, 10, 15, 20].map((lv) => ({
+      level: lv,
+      label: lv % 10 === 0 ? 'Epic Milestone Chest' : 'Level Milestone Chest',
+      status: store.bootstrap.profile.level >= lv ? 'claimed' : 'locked',
+      pendingChestId: null,
+    })),
+    unlockedItemIds: g.unlockedItemIds,
+  };
+}
+
+export async function dismissStreakFreezeNotice(): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>('dismiss_streak_freeze_notice');
+    return;
+  }
+  const g = readBrowserGamification();
+  g.streakFreezeNotice = null;
+  writeBrowserGamification(g);
 }
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Clock, ShoppingBag, User } from 'lucide-react';
+import { Clock } from 'lucide-react';
 import { sfx } from './audio/sfx';
 import { stopSpeaking } from './audio/voice';
 import { AppShell } from './components/shell/AppShell';
@@ -20,8 +20,9 @@ import { CoursesView } from './views/CoursesView';
 import { HomeView } from './views/HomeView';
 import { LessonRunnerView } from './views/LessonRunnerView';
 import { LessonStudioView } from './views/LessonStudioView';
-import { SectionStubView } from './views/SectionStubView';
+import { ProfileView } from './views/ProfileView';
 import { SettingsHubView } from './views/SettingsHubView';
+import { ShopView } from './views/ShopView';
 
 const SECTION_META: Record<
   NavSectionId,
@@ -46,6 +47,7 @@ export default function App() {
   const [studioLessonId, setStudioLessonId] = useState<string | null>(null);
   const [activeCourseTitle, setActiveCourseTitle] = useState<string | null>(null);
   const [activeSession, setActiveSession] = useState<LessonSessionView | null>(null);
+  const [shopInitialTab, setShopInitialTab] = useState<'all' | 'chests'>('all');
 
   const refreshBootstrap = useCallback(async () => {
     try {
@@ -79,6 +81,7 @@ export default function App() {
 
   const handleSelectSection = (section: NavSectionId) => {
     if (section !== activeSection) stopSpeaking();
+    if (section === 'shop') setShopInitialTab('all');
     setActiveSection(section);
   };
 
@@ -221,6 +224,11 @@ export default function App() {
           bootstrap={bootstrap}
           onNavigate={handleSelectSection}
           onOpenCourse={handleOpenCourse}
+          onOpenChestVault={() => {
+            stopSpeaking();
+            setShopInitialTab('chests');
+            setActiveSection('shop');
+          }}
         />
       )}
 
@@ -267,32 +275,19 @@ export default function App() {
       )}
 
       {activeSection === 'shop' && (
-        <SectionStubView
-          title="Gem Shop & Agent Roster"
-          milestoneLabel="Milestone 6"
-          icon={ShoppingBag}
-          summary="Unlock Student & Teaching Mentor personas, Streak Freezes (up to 2 stored), and XP/Gem boosts with tactile chest openings."
-          bullets={[
-            'Unlockable Student agents: Alex, Quacksworth, Barnaby, Mittens, Bit-0, Archibald',
-            'Unlockable Mentor agents: Coach Vera, GM Magnus-Bot, Socrates Jr., Dr. Spark, Chief Examiner Sterling',
-            'Weighted Common/Rare/Epic/Legendary chest loot with Activate Now vs Save to Inventory',
-          ]}
-          onReturnHome={handleSelectSection}
+        <ShopView
+          profile={bootstrap.profile}
+          settings={bootstrap.settings}
+          initialTab={shopInitialTab}
+          onBootstrapChange={setBootstrap}
+          onRefreshBootstrap={refreshBootstrap}
         />
       )}
 
       {activeSection === 'profile' && (
-        <SectionStubView
-          title="2D Vector Character Creator & Stats"
-          milestoneLabel="Milestone 6"
-          icon={User}
-          summary="Customize your layered Duolingo-grade 2D SVG avatar and inspect your Chess-rating breakdown and streak calendar."
-          bullets={[
-            'Live 9-layer modular SVG avatar editor saved as lightweight JSON',
-            'Chess.com rating distribution and mastery progression telemetry',
-            'Level milestone chest track every 5 levels',
-          ]}
-          onReturnHome={handleSelectSection}
+        <ProfileView
+          profile={bootstrap.profile}
+          onBootstrapChange={setBootstrap}
         />
       )}
 

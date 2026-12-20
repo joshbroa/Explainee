@@ -1,7 +1,7 @@
 import { useState } from 'react';
 
 const DUCK_PHOTO_URL =
-  'https://images.unsplash.com/photo-1559715541-5daf8a0296d0?auto=format&fit=crop&w=160&h=160&q=85';
+  'https://images.unsplash.com/photo-1559715541-5daf8a0296d0?auto=format&fit=crop&w=180&h=180&q=85';
 
 const AGENT_PHOTOS: Record<string, string> = {
   barnaby:
@@ -231,6 +231,7 @@ export function AgentPortrait({
       <div
         style={{ width: size, height: size }}
         className="rounded-full overflow-hidden shrink-0 ring-1 ring-slate-900/10 bg-[#E2E8F0]"
+        title={AGENT_CATALOG[agentId]?.name ?? agentId}
       >
         <img
           src={AGENT_PHOTOS[agentId]}
@@ -246,13 +247,15 @@ export function AgentPortrait({
     <div
       style={{ width: size, height: size }}
       className="rounded-full overflow-hidden shrink-0 ring-1 ring-slate-900/10 bg-[#DBEAFE]"
+      title={AGENT_CATALOG[agentId]?.name ?? agentId}
     >
       <svg viewBox="0 0 80 80" className="w-full h-full" aria-label={agentId}>
-        <rect width="80" height="80" fill="#DBEAFE" />
-        {agentId === 'bit0' ? (
+        {agentId === 'bit0' && (
           <>
-            <line x1="40" y1="10" x2="40" y2="21" stroke="#475569" strokeWidth="3" />
-            <circle cx="40" cy="10" r="4" fill="#2563EB" />
+            <rect width="80" height="80" fill="#E0F2FE" />
+            <line x1="40" y1="9" x2="40" y2="21" stroke="#475569" strokeWidth="3" />
+            <circle cx="40" cy="9" r="4" fill="#2563EB" />
+            <rect x="26" y="59" width="28" height="21" rx="6" fill="#64748B" />
             <rect
               x="16"
               y="21"
@@ -260,15 +263,156 @@ export function AgentPortrait({
               height="38"
               rx="10"
               fill="#F8FAFC"
-              stroke="#64748B"
-              strokeWidth="2"
+              stroke="#475569"
+              strokeWidth="2.2"
             />
             <rect x="23" y="29" width="34" height="20" rx="5" fill="#0F172A" />
             <rect x="29" y="35" width="7" height="8" rx="3" fill="#38BDF8" />
             <rect x="44" y="35" width="7" height="8" rx="3" fill="#38BDF8" />
+            <circle cx="31.5" cy="37.5" r="1.3" fill="#FFFFFF" />
+            <circle cx="46.5" cy="37.5" r="1.3" fill="#FFFFFF" />
           </>
-        ) : (
+        )}
+
+        {agentId === 'barnaby' && (
           <>
+            <rect width="80" height="80" fill="#E2E8F0" />
+            <ellipse cx="40" cy="52" rx="26" ry="28" fill="#64748B" />
+            <ellipse cx="40" cy="58" rx="16" ry="18" fill="#CBD5E1" />
+            <polygon points="22,26 16,14 31,20" fill="#475569" />
+            <polygon points="58,26 64,14 49,20" fill="#475569" />
+            <circle cx="31" cy="36" r="10" fill="#F8FAFC" stroke="#334155" strokeWidth="1.5" />
+            <circle cx="49" cy="36" r="10" fill="#F8FAFC" stroke="#334155" strokeWidth="1.5" />
+            <path d="M22 33 Q31 37 40 33" fill="#64748B" />
+            <path d="M40 33 Q49 37 58 33" fill="#64748B" />
+            <circle cx="31" cy="37.5" r="3.4" fill="#0F172A" />
+            <circle cx="49" cy="37.5" r="3.4" fill="#0F172A" />
+            <polygon points="36,44 44,44 40,51" fill="#D97706" />
+          </>
+        )}
+
+        {agentId === 'mittens' && (
+          <>
+            <rect width="80" height="80" fill="#E0E7FF" />
+            <polygon points="18,34 22,12 36,24" fill="#475569" />
+            <polygon points="62,34 58,12 44,24" fill="#475569" />
+            <polygon points="21,31 24,17 33,25" fill="#94A3B8" />
+            <polygon points="59,31 56,17 47,25" fill="#94A3B8" />
+            <ellipse cx="40" cy="46" rx="23" ry="21" fill="#64748B" />
+            <ellipse cx="40" cy="53" rx="11" ry="9" fill="#F1F5F9" />
+            <ellipse cx="31" cy="42" rx="4" ry="3.2" fill="#FEF08A" />
+            <ellipse cx="49" cy="42" rx="4" ry="3.2" fill="#FEF08A" />
+            <line x1="26" y1="39.5" x2="36" y2="40.5" stroke="#1E293B" strokeWidth="1.8" />
+            <line x1="54" y1="39.5" x2="44" y2="40.5" stroke="#1E293B" strokeWidth="1.8" />
+            <circle cx="31" cy="42.5" r="1.7" fill="#0F172A" />
+            <circle cx="49" cy="42.5" r="1.7" fill="#0F172A" />
+            <polygon points="37.5,48 42.5,48 40,51" fill="#E11D48" />
+          </>
+        )}
+
+        {agentId === 'archibald' && (
+          <>
+            <rect width="80" height="80" fill="#E2E8F0" />
+            <path d="M12 80 C15 62, 26 57, 40 57 C54 57, 65 62, 68 80 Z" fill="#1E293B" />
+            <path d="M32 57 L40 70 L48 57 Z" fill="#F8FAFC" />
+            <polygon points="36,61 44,61 40,66" fill="#2563EB" />
+            <rect x="35" y="49" width="10" height="10" rx="4" fill="#DDA682" />
+            <rect x="24" y="25" width="32" height="29" rx="14" fill="#F2C8B2" />
+            {/* Victorian Top Hat */}
+            <rect x="25" y="6" width="30" height="17" rx="2" fill="#0F172A" />
+            <rect x="25" y="18" width="30" height="3.5" fill="#2563EB" />
+            <rect x="17" y="21" width="46" height="4" rx="2" fill="#1E293B" />
+            {/* Eyes + Monocle */}
+            <circle cx="33" cy="37" r="2.3" fill="#0F172A" />
+            <circle cx="47" cy="37" r="2.3" fill="#0F172A" />
+            <circle cx="47" cy="37" r="6" fill="#FFFFFF" fillOpacity="0.18" stroke="#D97706" strokeWidth="1.6" />
+            <path d="M53 39 Q55 48 52 57" fill="none" stroke="#D97706" strokeWidth="1" />
+            {/* Crisp Mustache */}
+            <path d="M31 46 Q35.5 43 40 46 Q44.5 43 49 46 Q44.5 49 40 47.2 Q35.5 49 31 46 Z" fill="#475569" />
+          </>
+        )}
+
+        {agentId === 'magnus_bot' && (
+          <>
+            <rect width="80" height="80" fill="#DBEAFE" />
+            <path d="M14 80 C17 63, 28 58, 40 58 C52 58, 63 63, 66 80 Z" fill="#0F172A" />
+            <path d="M33 58 L40 72 L47 58 Z" fill="#1BACA6" />
+            {/* Chess Crown Crest */}
+            <polygon points="24,22 28,11 35,17 40,9 45,17 52,11 56,22" fill="#1E293B" />
+            <circle cx="40" cy="9" r="2.5" fill="#1BACA6" />
+            <rect x="21" y="22" width="38" height="34" rx="10" fill="#334155" stroke="#0F172A" strokeWidth="2" />
+            {/* Tactical Chess Visor */}
+            <rect x="26" y="31" width="28" height="12" rx="4" fill="#0F172A" />
+            <rect x="30" y="34.5" width="8" height="5" rx="2" fill="#1BACA6" />
+            <rect x="42" y="34.5" width="8" height="5" rx="2" fill="#1BACA6" />
+            <line x1="34" y1="49" x2="46" y2="49" stroke="#94A3B8" strokeWidth="2" strokeLinecap="round" />
+          </>
+        )}
+
+        {agentId === 'socrates_jr' && (
+          <>
+            <rect width="80" height="80" fill="#F1F5F9" />
+            <path d="M12 80 C15 62, 26 57, 40 57 C54 57, 65 62, 68 80 Z" fill="#CBD5E1" />
+            <path d="M22 60 L54 80 L64 80 L34 57 Z" fill="#2563EB" opacity="0.25" />
+            <rect x="24" y="22" width="32" height="32" rx="15" fill="#EBC6B0" />
+            {/* Curly Philosopher Hair & Beard */}
+            <g fill="#64748B">
+              <circle cx="24" cy="25" r="5" />
+              <circle cx="32" cy="19" r="5.5" />
+              <circle cx="40" cy="18" r="5.5" />
+              <circle cx="48" cy="19" r="5.5" />
+              <circle cx="56" cy="25" r="5" />
+            </g>
+            <path d="M25 43 C25 56, 33 61, 40 61 C47 61, 55 56, 55 43 C50 47, 30 47, 25 43 Z" fill="#94A3B8" />
+            <circle cx="33" cy="36" r="2.2" fill="#0F172A" />
+            <circle cx="47" cy="36" r="2.2" fill="#0F172A" />
+            <path d="M36 46 Q40 48.5 44 46" fill="none" stroke="#475569" strokeWidth="1.6" strokeLinecap="round" />
+          </>
+        )}
+
+        {agentId === 'dr_spark' && (
+          <>
+            <rect width="80" height="80" fill="#CCFBF1" />
+            <path d="M12 80 C15 62, 26 57, 40 57 C54 57, 65 62, 68 80 Z" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="1.5" />
+            <path d="M34 57 L40 73 L46 57 Z" fill="#2563EB" />
+            <rect x="35" y="48" width="10" height="10" rx="4" fill="#C78D69" />
+            <rect x="24" y="22" width="32" height="31" rx="14" fill="#DDA682" />
+            {/* Energetic Lab Hair */}
+            <path d="M21 31 L22 17 L30 20 L36 10 L42 18 L50 11 L54 19 L60 18 L58 31 C52 24, 28 24, 21 31 Z" fill="#1E293B" />
+            {/* Safety Goggles */}
+            <rect x="25" y="31" width="13.5" height="9.5" rx="4" fill="#38BDF8" fillOpacity="0.28" stroke="#0F172A" strokeWidth="1.8" />
+            <rect x="41.5" y="31" width="13.5" height="9.5" rx="4" fill="#38BDF8" fillOpacity="0.28" stroke="#0F172A" strokeWidth="1.8" />
+            <line x1="38.5" y1="35.5" x2="41.5" y2="35.5" stroke="#0F172A" strokeWidth="2" />
+            <circle cx="32" cy="36" r="2.2" fill="#0F172A" />
+            <circle cx="48" cy="36" r="2.2" fill="#0F172A" />
+            <path d="M34 45.5 Q40 51 46 45.5" fill="none" stroke="#7C3E32" strokeWidth="2" strokeLinecap="round" />
+          </>
+        )}
+
+        {agentId === 'sterling' && (
+          <>
+            <rect width="80" height="80" fill="#E2E8F0" />
+            <path d="M12 80 C15 62, 26 57, 40 57 C54 57, 65 62, 68 80 Z" fill="#0F172A" />
+            <path d="M33 57 L40 72 L47 57 Z" fill="#F8FAFC" />
+            <path d="M38.5 60 L41.5 60 L42.5 72 L37.5 72 Z" fill="#CA3431" />
+            <rect x="35" y="48" width="10" height="10" rx="4" fill="#DFB39A" />
+            <rect x="24" y="21" width="32" height="32" rx="13" fill="#F5D5C4" />
+            <path d="M22 31 C22 16, 31 12, 40 12 C49 12, 58 16, 58 31 C53 23, 27 23, 22 31 Z" fill="#64748B" />
+            {/* Sharp Half-Rim Academic Glasses */}
+            <line x1="27" y1="32" x2="37" y2="33" stroke="#334155" strokeWidth="2" />
+            <line x1="53" y1="32" x2="43" y2="33" stroke="#334155" strokeWidth="2" />
+            <rect x="26.5" y="34" width="11.5" height="7" rx="2" fill="#FFFFFF" fillOpacity="0.2" stroke="#0F172A" strokeWidth="1.6" />
+            <rect x="42" y="34" width="11.5" height="7" rx="2" fill="#FFFFFF" fillOpacity="0.2" stroke="#0F172A" strokeWidth="1.6" />
+            <line x1="38" y1="37" x2="42" y2="37" stroke="#0F172A" strokeWidth="1.5" />
+            <circle cx="32.2" cy="37.5" r="2" fill="#0F172A" />
+            <circle cx="47.8" cy="37.5" r="2" fill="#0F172A" />
+            <line x1="35.5" y1="47" x2="44.5" y2="47" stroke="#7C3E32" strokeWidth="1.8" strokeLinecap="round" />
+          </>
+        )}
+
+        {!['bit0', 'barnaby', 'mittens', 'archibald', 'magnus_bot', 'socrates_jr', 'dr_spark', 'sterling'].includes(agentId) && (
+          <>
+            <rect width="80" height="80" fill="#DBEAFE" />
             <path d="M12 80 C15 62, 26 57, 40 57 C54 57, 65 62, 68 80 Z" fill="#2563EB" />
             <rect x="35" y="48" width="10" height="11" rx="4" fill="#DFB296" />
             <rect x="24" y="21" width="32" height="32" rx="14" fill="#F2C8B2" />

@@ -693,8 +693,9 @@ pub fn advance_lesson_step(
         None => {
             if current_idx + 1 >= steps.len() {
                 status = "completed".into();
-                state.total_xp_earned += 60;
-                db.award_xp_and_gems(60, 0)?;
+                let (awarded_xp, _) = db.award_xp_and_gems(60, 0)?;
+                state.total_xp_earned += awarded_xp;
+                let _ = db.record_daily_completion("lesson");
                 let _ = db.update_lesson(crate::models::UpdateLessonInput {
                     id: lesson_id.clone(),
                     topic_id: None,
@@ -940,8 +941,15 @@ pub async fn submit_teaching_reply(
                 .collect::<Vec<_>>()
                 .join("\n");
 
+            let (student_name, student_persona) =
+                crate::gamification::student_persona_prompt(&bootstrap.profile.active_student_agent_id);
+            let (mentor_name, mentor_persona) =
+                crate::gamification::mentor_persona_prompt(&bootstrap.profile.active_mentor_agent_id);
+
             let sys = format!(
-                "You are Explainee's dual-agent evaluator (fair, thoughtful Teaching Mentor grader + curious peer Student responder). \
+                "You are Explainee's dual-agent evaluator ({mentor_name} as fair, thoughtful Teaching Mentor grader + {student_name} as peer Student responder). \
+ACTIVE MENTOR PERSONA: {mentor_persona}\n\
+ACTIVE STUDENT PERSONA: {student_persona}\n\
 Engage directly, naturally, and conversationally with what the learner actually wrote AND drew on the whiteboard! \
 If a whiteboard image file is attached, ALWAYS inspect it first via Read and credit every valid step/calculation/diagram shown on it. \
 \
@@ -958,11 +966,11 @@ FAIR, NON-PEDANTIC RATING CALIBRATION (`suggestedRating`):\n\
 \
 END-OF-CONCEPT WRAP-UP RULE (CRITICAL):\n\
 - If ALL mark-scheme criteria are cleared after this turn (i.e. already_cleared union newlyClearedIndices covers every criterion), `studentFollowUp` MUST warmly thank the learner in 1-2 short sentences, say it completely clicks now, and let them know you're ready for the next step. DO NOT ask any new questions, bonus quizzes, or multi-part follow-ups!\n\
-- If criteria are STILL missing, ask ONLY ONE focused, friendly follow-up question (never pile on 2-3 separate questions in one message!).\n\
+- If criteria are STILL missing, ask ONLY ONE focused, friendly follow-up question in {student_name}'s voice (never pile on 2-3 separate questions in one message!).\n\
 - If `ALREADY_MASTERED` is true (optional post-mastery chat), respond warmly and concisely without interrogating the learner with new quiz questions, and grade only what they actually addressed.\n\
 \
 CRITICAL SPOILER RULE: In BOTH `rationale` and `studentFollowUp`, NEVER reveal or quote ANY uncleared mark-scheme criterion or exact answer formula!\n\
-Student persona context: {}\nMentor context: {}",
+Concept Student context: {}\nConcept Mentor context: {}",
                 concept.student_prompt_context, concept.mentor_prompt_context
             );
 
@@ -1111,18 +1119,13 @@ Student persona context: {}\nMentor context: {}",
     } else {
         0.0
     };
-    let mult = if bootstrap.profile.active_boost_multiplier > 1.0 {
-        bootstrap.profile.active_boost_multiplier
-    } else {
-        1.0
-    };
-    let gems_awarded = if is_first_attempt && marks_awarded_this_question > 0 {
+    let base_gems = if is_first_attempt && marks_awarded_this_question > 0 {
         let stage_gems = input.timer_gems_available.max(0) as f64;
-        (stage_gems * mark_ratio * mult).round() as i64
+        (stage_gems * mark_ratio).round() as i64
     } else {
         0
     };
-    let xp_awarded = if just_mastered {
+    let base_xp = if just_mastered {
         25
     } else if !newly_cleared.is_empty() {
         10
@@ -1132,11 +1135,15 @@ Student persona context: {}\nMentor context: {}",
         0
     };
 
-    if gems_awarded > 0 || xp_awarded > 0 {
-        db.award_xp_and_gems(xp_awarded, gems_awarded)?;
-        state.total_gems_earned += gems_awarded;
-        state.total_xp_earned += xp_awarded;
-    }
+    let (xp_awarded, gems_awarded) = if base_gems > 0 || base_xp > 0 {
+        let (final_xp, final_gems) = db.award_xp_and_gems(base_xp, base_gems)?;
+        state.total_gems_earned += final_gems;
+        state.total_xp_earned += final_xp;
+        (final_xp, final_gems)
+    } else {
+        (0, 0)
+    };
+    let _ = xp_awarded;
 
     // Automatically record FSRS spaced-repetition memory state on the first scored attempt
     if is_first_attempt {
@@ -1312,9 +1319,12 @@ pub async fn send_mentor_message(
             hints[turn_count % hints.len()].clone()
         }
     } else {
+        let (mentor_name, mentor_persona) =
+            crate::gamification::mentor_persona_prompt(&bootstrap.profile.active_mentor_agent_id);
         let provider = resolve_provider(&provider_id, &cfg);
         let sys = format!(
-            "You are Coach Vera, a warm, genuinely helpful Socratic Teaching Mentor having a real dialogue with the learner. \
+            "{mentor_persona} \
+You are having a real Socratic dialogue with the learner as {mentor_name}. \
 Respond directly to what the learner just asked — NEVER repeat yourself and NEVER brush them off with 'look it up in your data booklet'. \
 HELPFUL SCAFFOLDING RULE: If the learner asks for a forgotten formula or relationship (e.g., gravitational potential energy, kinetic energy, SUVAT), \
 explicitly name the relevant physical quantities/variables and their meanings or units (for example: mass m, gravitational field strength g, and height change Δh), \
@@ -1322,7 +1332,7 @@ and guide them on how to combine those variables themselves — while still lett
 ANTI-SPOILER GUARDRAIL: You are given the hidden remaining mark-scheme points below strictly so you know what direction to nudge the learner toward. \
 NEVER quote the hidden mark-scheme lines or give the final solved numerical/exam answer directly. Keep replies concise and encouraging (2–4 sentences). \
 If a whiteboard image is attached, inspect it via Read and comment specifically on their sketch. \
-Mentor context: {}",
+Concept Mentor context: {}",
             concept.mentor_prompt_context
         );
         let prompt = format!(
@@ -1808,26 +1818,11 @@ impl Database {
         Ok(results)
     }
 
-    pub fn award_xp_and_gems(&self, xp_delta: i64, gems_delta: i64) -> AppResult<()> {
+    pub fn award_xp_and_gems(&self, xp_delta: i64, gems_delta: i64) -> AppResult<(i64, i64)> {
         let conn = self.lock_conn()?;
-        let (mut xp, mut level, mut gems): (i64, i64, i64) = conn.query_row(
-            "SELECT xp, level, gems FROM user_profile WHERE id = 1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
-        xp += xp_delta.max(0);
-        gems += gems_delta.max(0);
-
-        while xp >= crate::models::xp_required_for_next_level(level) {
-            xp -= crate::models::xp_required_for_next_level(level);
-            level += 1;
-        }
-
-        conn.execute(
-            "UPDATE user_profile SET xp = ?1, level = ?2, gems = ?3, updated_at = ?4 WHERE id = 1",
-            params![xp, level, gems, Utc::now().to_rfc3339()],
-        )?;
-        Ok(())
+        let (final_xp, final_gems, _milestones) =
+            crate::gamification::apply_xp_and_gems_with_boost(&conn, xp_delta, gems_delta, true)?;
+        Ok((final_xp, final_gems))
     }
 }
 
