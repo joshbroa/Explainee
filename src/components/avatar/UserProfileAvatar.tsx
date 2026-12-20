@@ -195,6 +195,16 @@ export function UserProfileAvatar({
       {/* =====================================================================
           LAYER 2: BACK HAIR (Anchored to head silhouette x=24.5..55.5, y=22..55)
       ===================================================================== */}
+      {(config.hairStyle === 'part' ||
+        config.hairStyle === 'messy' ||
+        config.hairStyle === 'sweep' ||
+        config.hairStyle === 'curtain') &&
+        !wearsFullHat && (
+          <path
+            d="M22.2 38 C21.8 20, 28.5 13.2, 40 13.2 C51.5 13.2, 58.2 20, 57.8 38 Z"
+            fill={hairCol.dark}
+          />
+        )}
       {config.hairStyle === 'bob' && (
         <g>
           {/* Cheek-skimming angled French bob curving gently inward around jaw */}
@@ -575,27 +585,27 @@ export function UserProfileAvatar({
             </g>
           )}
 
-          {/* 2. CLASSIC PART: Solid unified crown + deep 70/30 lifted wave (zero gap or notch!) */}
+          {/* 2. CLASSIC PART: Solid crown + deep 70/30 lifted wave hugging temples flush */}
           {config.hairStyle === 'part' && (
             <g>
-              {/* Unified solid base cap hugging temples cleanly */}
+              {/* Unified solid base cap staying strictly inside head contour on both sides */}
               <path
-                d="M23 36 C22.2 21, 29 14.5, 40.5 14.5 C52 14.5, 58 20.5, 57 36 C54.5 29.2, 48.5 25.5, 40 25.5 C32 25.5, 26.2 29, 23 36 Z"
+                d="M24.2 37.2 C22.5 22, 28.8 14, 40.5 14 C52.2 14, 57.5 22, 55.8 37.2 C54.4 32.5, 53 29.2, 50.5 27.5 C47 25.5, 43.5 25, 40 25 C33.5 25, 29.5 26.8, 27.2 29.5 C25.8 31.5, 25 34, 24.2 37.2 Z"
                 fill={hairCol.dark}
               />
               {/* Lifted heavy right wave sweeping smoothly from the 70/30 part */}
               <path
-                d="M31.5 16.5 C36 13.8, 46.5 13.8, 53.2 18.8 C57.2 21.8, 58 28.5, 56.8 35 C54.2 28.5, 48.5 25, 40.2 25 C35 25, 31.8 26.8, 29.2 28.4 C30.5 24.5, 31.2 20, 31.5 16.5 Z"
+                d="M31.5 16 C36.2 13.2, 46.8 13.5, 53.5 18.8 C57.2 21.8, 57.8 28.5, 56 36.2 C54.2 30.8, 50.5 26.8, 44 25.4 C37.5 24.2, 32.5 26, 29.2 28.2 C30.6 24, 31.2 19.6, 31.5 16 Z"
                 fill={`url(#${hairId})`}
               />
               {/* Sleek tucked left side */}
               <path
-                d="M23.2 35 C22.8 24.5, 26.2 18, 31.8 16.8 C31.8 21.2, 30.8 25, 28.4 28.2 C26.2 30.2, 24.6 32.6, 23.2 35 Z"
+                d="M24 36.2 C22.8 25.5, 26.2 18, 31.8 16.5 C31.8 21, 30.8 24.8, 28.5 28 C26.6 30.5, 25.2 33, 24 36.2 Z"
                 fill={hairCol.main}
               />
               {/* Subtle darker hair part crease & glossy wave highlight */}
-              <path d="M31.4 17.5 Q30.8 21.5 29.6 25.5" fill="none" stroke={hairCol.dark} strokeWidth="1.2" strokeLinecap="round" opacity="0.85" />
-              <path d="M36.5 17.8 C42 16.4, 48.5 18, 52.5 21.6" fill="none" stroke={hairCol.hi} strokeWidth="2" strokeLinecap="round" />
+              <path d="M31.4 17.2 Q30.8 21.2 29.6 25.2" fill="none" stroke={hairCol.dark} strokeWidth="1.2" strokeLinecap="round" opacity="0.85" />
+              <path d="M36.5 17.5 C42 16.2, 48.5 17.8, 52.5 21.4" fill="none" stroke={hairCol.hi} strokeWidth="2" strokeLinecap="round" />
             </g>
           )}
 
@@ -620,19 +630,19 @@ export function UserProfileAvatar({
             </g>
           )}
 
-          {/* 4. TEXTURED FRINGE: Solid under-crown + tousled layered bangs (zero temple gaps!) */}
+          {/* 4. TEXTURED FRINGE: Solid back-sealed crown + tousled bangs flush against temples */}
           {config.hairStyle === 'messy' && (
             <g>
               {/* Soft forehead cast shadow */}
-              <path d="M26 30.8 Q40 32.2 54 30.8" fill="none" stroke="#0F172A" strokeWidth="2" opacity="0.10" />
-              {/* Solid under-crown hugging temples snugly down to ears */}
+              <path d="M27 31 Q40 32.4 53 31" fill="none" stroke="#0F172A" strokeWidth="2" opacity="0.10" />
+              {/* Solid under-crown staying strictly inside head boundary down to ears */}
               <path
-                d="M23 36.2 C22.5 22, 28.5 14, 40 14 C51.5 14, 57.5 22, 57 36.2 C55 31.5, 52.5 28.2, 48 27.5 L32 27.5 C27.5 28.2, 25 31.5, 23 36.2 Z"
+                d="M24.2 37.2 C22.5 22.5, 28.5 13.8, 40 13.8 C51.5 13.8, 57.5 22.5, 55.8 37.2 C54.6 33, 53.2 29.8, 50.8 28.2 L29.2 28.2 C26.8 29.8, 25.4 33, 24.2 37.2 Z"
                 fill={hairCol.dark}
               />
               {/* Layered tousled textured fringe locks */}
               <path
-                d="M22.8 33.8 C21.8 21.5, 28 13, 40 12.8 C52 13, 58.2 21.5, 57.2 33.8 C55.4 30.8, 53.4 29.2, 51.4 31.2 C50 29, 48.2 27.8, 46.2 28 C44.8 30.4, 43.2 31.6, 41.8 31.8 C40.6 29.4, 39.4 28, 37.8 27.8 C36.2 30.2, 34.4 31.6, 32.8 31.4 C31.4 29.2, 29.8 28.2, 28 29 C26.6 30.6, 24.8 32.4, 22.8 33.8 Z"
+                d="M23.8 35.5 C22.2 22, 28 12.8, 40 12.6 C52 12.8, 57.8 22, 56.2 35.5 C54.6 32.5, 53 30.2, 51.2 31.4 C49.8 29.2, 48.2 27.8, 46.2 28 C44.8 30.4, 43.2 31.6, 41.8 31.8 C40.6 29.4, 39.4 28, 37.8 27.8 C36.2 30.2, 34.4 31.6, 32.8 31.4 C31.4 29.2, 29.8 28.2, 28.4 29.2 C27 30.8, 25.4 32.8, 23.8 35.5 Z"
                 fill={`url(#${hairId})`}
               />
               {/* Soft tousled lock highlights */}
