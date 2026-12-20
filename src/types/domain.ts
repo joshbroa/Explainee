@@ -478,6 +478,108 @@ export interface LessonSessionView {
   totalXpEarned: number;
 }
 
+// ============================================================================
+// MILESTONE 5 — CONSOLIDATION (FSRS SPACED REPETITION & ACTIVE RECALL ARENA)
+// ============================================================================
+
+export interface FsrsOutcome {
+  rating: 'Again' | 'Hard' | 'Good' | 'Easy' | string;
+  nextIntervalDays: number;
+  nextIntervalLabel: string;
+  nextDueAt: string;
+  stability: number;
+  difficulty: number;
+  retrievabilityPct: number;
+}
+
+export interface ConsolidationQueueItem {
+  conceptId: string;
+  conceptTitle: string;
+  lessonId: string;
+  lessonTitle: string;
+  courseId: string;
+  courseTitle: string;
+  topicTitle: string | null;
+  isDue: boolean;
+  dueLabel: string;
+  dueAt: string;
+  retrievabilityPct: number;
+  stabilityDays: number;
+  difficulty: number;
+  reps: number;
+  lapses: number;
+  state: string;
+  lastReviewedAt: string | null;
+}
+
+export interface ConsolidationQueueGroup {
+  groupKey: string;
+  label: string;
+  courseTitle: string;
+  topicTitle: string | null;
+  dueCount: number;
+  items: ConsolidationQueueItem[];
+}
+
+export interface ConsolidationItemView {
+  conceptId: string;
+  conceptTitle: string;
+  courseTitle: string;
+  topicTitle: string | null;
+  lessonTitle: string;
+  teachingGoal: string;
+  marksAwarded: number;
+  marksTotal: number;
+  sourceLabel: string;
+  firstAttemptDone: boolean;
+  mastered: boolean;
+  timerStage: 'S1' | 'S2' | 'S3' | 'INF';
+  timerSecondsLeft: number | null;
+  criteria: RedactedCriterion[];
+  fsrsOutcome: FsrsOutcome | null;
+}
+
+export interface ConsolidationMessage {
+  id: string;
+  itemIndex: number;
+  conceptId: string;
+  channel?: 'student' | 'mentor';
+  senderRole: 'student' | 'mentor' | 'user';
+  content: string;
+  hasWhiteboard: boolean;
+  whiteboardPreviewDataUrl: string | null;
+  whiteboardStrokesJson: string | null;
+  chessRating: string | null;
+  marksAwarded: number | null;
+  marksTotal: number | null;
+  marksLabel: string | null;
+  sourceLabel: string | null;
+  evaluation: RatingEvaluation | null;
+  fsrsOutcome: FsrsOutcome | null;
+  gemsAwarded: number;
+  createdAt: string;
+}
+
+export interface ConsolidationSessionView {
+  sessionId: string;
+  status: 'active' | 'completed' | 'cancelled' | string;
+  currentItemIndex: number;
+  totalItems: number;
+  items: ConsolidationItemView[];
+  activeItem: ConsolidationItemView | null;
+  messages: ConsolidationMessage[];
+  totalGemsEarned: number;
+  totalXpEarned: number;
+}
+
+export interface ConsolidationQueueView {
+  dueCount: number;
+  totalTracked: number;
+  potentialSprintGems: number;
+  groups: ConsolidationQueueGroup[];
+  activeSession: ConsolidationSessionView | null;
+}
+
 export const DEFAULT_AVATAR_CONFIG: AvatarConfig = {
   skin: 'light',
   face: 'smile',

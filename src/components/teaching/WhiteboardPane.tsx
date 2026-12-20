@@ -559,22 +559,20 @@ export const WhiteboardPane = forwardRef<WhiteboardHandle, WhiteboardPaneProps>(
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              sfx.play('ui_click');
-              onSwapFocus();
-            }}
-            className={`h-7 px-2.5 inline-flex items-center gap-1.5 text-[12px] font-medium shrink-0 cursor-pointer ${NORDIC.ghostBtn}`}
-            title={
-              isPrimary
-                ? 'Return Whiteboard to side pane'
-                : 'Expand Whiteboard to primary focus'
-            }
-          >
-            <ArrowLeftRight className="w-3.5 h-3.5" />
-            <span>{isPrimary ? 'Swap with Chat' : 'Expand Board'}</span>
-          </button>
+          {!isPrimary && (
+            <button
+              type="button"
+              onClick={() => {
+                sfx.play('ui_click');
+                onSwapFocus();
+              }}
+              className={`h-7 px-2.5 inline-flex items-center gap-1.5 text-[12px] font-medium shrink-0 cursor-pointer ${NORDIC.ghostBtn}`}
+              title="Expand Whiteboard to primary focus"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+              <span>Expand Board</span>
+            </button>
+          )}
         </header>
 
         {/* Interactive Dual-Layer Canvas Surface */}
@@ -603,11 +601,11 @@ export const WhiteboardPane = forwardRef<WhiteboardHandle, WhiteboardPaneProps>(
           />
         </div>
 
-        {/* Docked Bottom Toolbar (ZERO manual attach/detach buttons; includes Pan & Zoom controls) */}
+        {/* Docked Bottom Toolbar (ZERO manual attach/detach buttons; wraps cleanly in narrow panes) */}
         <div
-          className={`h-10 px-2.5 flex items-center justify-between gap-1.5 shrink-0 select-none overflow-x-auto ${NORDIC.toolbarSurface}`}
+          className={`min-h-10 py-1.5 px-2.5 flex flex-wrap items-center justify-between gap-1.5 shrink-0 select-none ${NORDIC.toolbarSurface}`}
         >
-          <div className="flex items-center gap-0.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-0.5">
             {(
               [
                 { id: 'pen', icon: Pencil, title: 'Pen' },

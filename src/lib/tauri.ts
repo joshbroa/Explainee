@@ -7,6 +7,12 @@ import {
   BootstrapState,
   CliToolStatus,
   ConceptRecord,
+  ConsolidationItemView,
+  ConsolidationMessage,
+  ConsolidationQueueGroup,
+  ConsolidationQueueItem,
+  ConsolidationQueueView,
+  ConsolidationSessionView,
   ContextAssetPreview,
   ContextAssetRecord,
   ContextPageExcerpt,
@@ -17,6 +23,7 @@ import {
   CreateLessonInput,
   CreateTopicInput,
   DEFAULT_AVATAR_CONFIG,
+  FsrsOutcome,
   GeneratedLessonResult,
   GenerateLessonInput,
   ImportArchiveResult,
@@ -1829,5 +1836,721 @@ export async function sendMentorMessage(input: {
   sessions[session.sessionId] = session;
   writeBrowserSessions(sessions);
   return toBrowserSessionView(session);
+}
+
+// ============================================================================
+// MILESTONE 5 — CONSOLIDATION (FSRS SPACED REPETITION & ACTIVE RECALL ARENA)
+// ============================================================================
+
+interface BrowserFsrsEntry {
+  stability: number;
+  difficulty: number;
+  reps: number;
+  lapses: number;
+  state: string;
+  dueAt: string;
+  lastReviewedAt: string | null;
+}
+
+interface BrowserConsolidationItem {
+  conceptId: string;
+  conceptTitle: string;
+  courseTitle: string;
+  topicTitle: string | null;
+  lessonTitle: string;
+  teachingGoal: string;
+  questionPrompt: string;
+  marks: number;
+  sourceLabel: string;
+  criteria: string[];
+  clearedIndices: number[];
+  firstAttemptDone: boolean;
+  firstAttemptMarks: number;
+  mastered: boolean;
+  timerStage: 'S1' | 'S2' | 'S3' | 'INF';
+  timerSecondsLeft: number | null;
+  fsrsOutcome: FsrsOutcome | null;
+}
+
+interface BrowserConsolidationSession {
+  sessionId: string;
+  status: 'active' | 'completed' | 'cancelled';
+  currentItemIndex: number;
+  items: BrowserConsolidationItem[];
+  messages: ConsolidationMessage[];
+  totalGemsEarned: number;
+  totalXpEarned: number;
+}
+
+const BROWSER_FSRS_KEY = 'explainee_browser_fsrs_v1';
+const BROWSER_CONSOLIDATION_KEY = 'explainee_browser_consolidation_v1';
+
+function readBrowserFsrs(): Record<string, BrowserFsrsEntry> {
+  try {
+    const raw = window.localStorage.getItem(BROWSER_FSRS_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, BrowserFsrsEntry>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeBrowserFsrs(map: Record<string, BrowserFsrsEntry>): void {
+  try {
+    window.localStorage.setItem(BROWSER_FSRS_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
+function readBrowserConsolidation(): BrowserConsolidationSession | null {
+  try {
+    const raw = window.localStorage.getItem(BROWSER_CONSOLIDATION_KEY);
+    return raw ? (JSON.parse(raw) as BrowserConsolidationSession) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeBrowserConsolidation(s: BrowserConsolidationSession | null): void {
+  try {
+    if (!s) window.localStorage.removeItem(BROWSER_CONSOLIDATION_KEY);
+    else window.localStorage.setItem(BROWSER_CONSOLIDATION_KEY, JSON.stringify(s));
+  } catch {
+    // ignore
+  }
+}
+
+function toBrowserConsolidationView(
+  s: BrowserConsolidationSession,
+): ConsolidationSessionView {
+  const items: ConsolidationItemView[] = s.items.map((it) => ({
+    conceptId: it.conceptId,
+    conceptTitle: it.conceptTitle,
+    courseTitle: it.courseTitle,
+    topicTitle: it.topicTitle,
+    lessonTitle: it.lessonTitle,
+    teachingGoal: it.teachingGoal,
+    marksAwarded: it.firstAttemptMarks,
+    marksTotal: it.marks,
+    sourceLabel: it.sourceLabel,
+    firstAttemptDone: it.firstAttemptDone,
+    mastered: it.mastered,
+    timerStage: it.timerStage,
+    timerSecondsLeft: it.timerSecondsLeft,
+    criteria: redactBrowserCriteria(it.criteria, it.clearedIndices),
+    fsrsOutcome: it.fsrsOutcome,
+  }));
+  const safeIdx = Math.min(s.currentItemIndex, Math.max(0, items.length - 1));
+  return {
+    sessionId: s.sessionId,
+    status: s.status,
+    currentItemIndex: safeIdx,
+    totalItems: items.length,
+    items,
+    activeItem: items[safeIdx] ?? null,
+    messages: s.messages,
+    totalGemsEarned: s.totalGemsEarned,
+    totalXpEarned: s.totalXpEarned,
+  };
+}
+
+export async function getConsolidationQueue(): Promise<ConsolidationQueueView> {
+  if (isTauriRuntime()) {
+    return invoke<ConsolidationQueueView>('get_consolidation_queue');
+  }
+
+  const store = readBrowserStore();
+  const fsrsMap = readBrowserFsrs();
+  const now = Date.now();
+
+  // Seed browser concepts into FSRS map so preview always has rich spaced-repetition items
+  let mutated = false;
+  store.concepts.forEach((c, idx) => {
+    if (!fsrsMap[c.id]) {
+      const offsetHours = idx < 2 ? -2 : idx * 3;
+      fsrsMap[c.id] = {
+        stability: idx < 2 ? 1.8 : 4.5 + idx,
+        difficulty: 5.2,
+        reps: idx + 1,
+        lapses: idx === 1 ? 1 : 0,
+        state: 'review',
+        dueAt: new Date(now + offsetHours * 3600_000).toISOString(),
+        lastReviewedAt: new Date(now - (idx + 1) * 24 * 3600_000).toISOString(),
+      };
+      mutated = true;
+    }
+  });
+  if (mutated) writeBrowserFsrs(fsrsMap);
+
+  const groupMap = new Map<string, ConsolidationQueueGroup>();
+  let dueCount = 0;
+
+  store.concepts.forEach((c) => {
+    const entry = fsrsMap[c.id];
+    if (!entry) return;
+    const lesson = store.lessons.find((l) => l.id === c.lessonId);
+    if (!lesson) return;
+    const course = store.courses.find((cr) => cr.id === lesson.courseId);
+    if (!course) return;
+    const topic = lesson.topicId
+      ? store.topics.find((t) => t.id === lesson.topicId) ?? null
+      : null;
+
+    const dueMs = new Date(entry.dueAt).getTime();
+    const isDue = dueMs <= now;
+    if (isDue) dueCount += 1;
+    const diffHours = Math.max(0, (dueMs - now) / 3600_000);
+    const dueLabel = isDue
+      ? 'Due now'
+      : diffHours < 24
+        ? `In ${Math.max(1, Math.round(diffHours))}h`
+        : diffHours < 48
+          ? 'Tomorrow'
+          : `In ${Math.round(diffHours / 24)}d`;
+
+    const elapsedDays = entry.lastReviewedAt
+      ? Math.max(0, (now - new Date(entry.lastReviewedAt).getTime()) / 86_400_000)
+      : 0;
+    const r = Math.pow(1 + (elapsedDays / Math.max(0.2, entry.stability)) * (19 / 81), -0.5);
+    const retrievabilityPct = Math.round(Math.max(0, Math.min(1, r)) * 100);
+
+    const groupKey = `${course.id}::${topic?.id ?? lesson.id}`;
+    const label = topic ? `${course.title} · ${topic.title}` : `${course.title} · ${lesson.title}`;
+    const item: ConsolidationQueueItem = {
+      conceptId: c.id,
+      conceptTitle: c.title,
+      lessonId: lesson.id,
+      lessonTitle: lesson.title,
+      courseId: course.id,
+      courseTitle: course.title,
+      topicTitle: topic?.title ?? null,
+      isDue,
+      dueLabel,
+      dueAt: entry.dueAt,
+      retrievabilityPct,
+      stabilityDays: Math.round(entry.stability * 10) / 10,
+      difficulty: Math.round(entry.difficulty * 10) / 10,
+      reps: entry.reps,
+      lapses: entry.lapses,
+      state: entry.state,
+      lastReviewedAt: entry.lastReviewedAt,
+    };
+
+    const grp = groupMap.get(groupKey) ?? {
+      groupKey,
+      label,
+      courseTitle: course.title,
+      topicTitle: topic?.title ?? null,
+      dueCount: 0,
+      items: [],
+    };
+    if (isDue) grp.dueCount += 1;
+    grp.items.push(item);
+    groupMap.set(groupKey, grp);
+  });
+
+  const groups = Array.from(groupMap.values());
+  const totalTracked = groups.reduce((acc, g) => acc + g.items.length, 0);
+  const active = readBrowserConsolidation();
+  const activeSession =
+    active && active.status === 'active' ? toBrowserConsolidationView(active) : null;
+
+  store.bootstrap.counts.dueReviewsCount = dueCount;
+  writeBrowserStore(store);
+
+  return {
+    dueCount,
+    totalTracked,
+    potentialSprintGems: Math.max(1, Math.min(5, dueCount || totalTracked)) * 30,
+    groups,
+    activeSession,
+  };
+}
+
+export async function startConsolidationSession(input: {
+  conceptIds?: string[] | null;
+  maxItems?: number;
+  includeUpcomingIfNoneDue?: boolean;
+}): Promise<ConsolidationSessionView> {
+  if (isTauriRuntime()) {
+    return invoke<ConsolidationSessionView>('start_consolidation_session', {
+      input: {
+        conceptIds: input.conceptIds ?? null,
+        maxItems: input.maxItems ?? 5,
+        includeUpcomingIfNoneDue: input.includeUpcomingIfNoneDue ?? true,
+      },
+    });
+  }
+
+  const queue = await getConsolidationQueue();
+  const store = readBrowserStore();
+  const all = queue.groups.flatMap((g) => g.items);
+  const maxItems = input.maxItems ?? 5;
+  const chosen = input.conceptIds?.length
+    ? all.filter((i) => input.conceptIds!.includes(i.conceptId)).slice(0, maxItems)
+    : (all.filter((i) => i.isDue).length > 0 ? all.filter((i) => i.isDue) : all).slice(
+        0,
+        maxItems,
+      );
+
+  if (chosen.length === 0) {
+    throw new Error('No concepts available to consolidate yet.');
+  }
+
+  const items: BrowserConsolidationItem[] = chosen.map((meta) => {
+    const rec = store.concepts.find((c) => c.id === meta.conceptId);
+    const q = rec
+      ? parseBrowserQuestion(rec)
+      : {
+          prompt: `Explain '${meta.conceptTitle}' clearly from memory.`,
+          marks: 3,
+          sourceLabel: `${meta.conceptTitle} · Recall`,
+          criteria: [
+            `States the core mechanism of ${meta.conceptTitle}`,
+            'Explains the causal relationship cleanly',
+            'Gives the exact required condition',
+          ],
+        };
+    return {
+      conceptId: meta.conceptId,
+      conceptTitle: meta.conceptTitle,
+      courseTitle: meta.courseTitle,
+      topicTitle: meta.topicTitle,
+      lessonTitle: meta.lessonTitle,
+      teachingGoal: rec?.teachingGoal || `Recall '${meta.conceptTitle}' concisely.`,
+      questionPrompt: frameBrowserStudentQuestion(q.prompt, meta.conceptId),
+      marks: Math.max(1, q.marks, q.criteria.length),
+      sourceLabel: q.sourceLabel || `${meta.conceptTitle} · Recall`,
+      criteria: q.criteria,
+      clearedIndices: [],
+      firstAttemptDone: false,
+      firstAttemptMarks: 0,
+      mastered: false,
+      timerStage: 'S1',
+      timerSecondsLeft: 120,
+      fsrsOutcome: null,
+    };
+  });
+
+  const first = items[0];
+  const session: BrowserConsolidationSession = {
+    sessionId: makeUuid(),
+    status: 'active',
+    currentItemIndex: 0,
+    items,
+    messages: [
+      {
+        id: makeUuid(),
+        itemIndex: 0,
+        conceptId: first.conceptId,
+        channel: 'student',
+        senderRole: 'student',
+        content: first.questionPrompt,
+        hasWhiteboard: false,
+        whiteboardPreviewDataUrl: null,
+        whiteboardStrokesJson: null,
+        chessRating: null,
+        marksAwarded: null,
+        marksTotal: first.marks,
+        marksLabel: `${first.marks} marks`,
+        sourceLabel: first.sourceLabel,
+        evaluation: null,
+        fsrsOutcome: null,
+        gemsAwarded: 0,
+        createdAt: new Date().toISOString(),
+      },
+      {
+        id: makeUuid(),
+        itemIndex: 0,
+        conceptId: first.conceptId,
+        channel: 'mentor',
+        senderRole: 'mentor',
+        content: `Active recall for '${first.conceptTitle}'. Try answering from memory first — message or speak to me anytime if you need a Socratic nudge without spoiling the mark scheme.`,
+        hasWhiteboard: false,
+        whiteboardPreviewDataUrl: null,
+        whiteboardStrokesJson: null,
+        chessRating: null,
+        marksAwarded: null,
+        marksTotal: null,
+        marksLabel: null,
+        sourceLabel: null,
+        evaluation: null,
+        fsrsOutcome: null,
+        gemsAwarded: 0,
+        createdAt: new Date().toISOString(),
+      },
+    ],
+    totalGemsEarned: 0,
+    totalXpEarned: 0,
+  };
+  writeBrowserConsolidation(session);
+  return toBrowserConsolidationView(session);
+}
+
+export async function submitConsolidationAnswer(input: {
+  sessionId: string;
+  userText: string;
+  whiteboardPngBase64?: string | null;
+  whiteboardStrokesJson?: string | null;
+  timerGemsAvailable: number;
+}): Promise<ConsolidationSessionView> {
+  if (isTauriRuntime()) {
+    return invoke<ConsolidationSessionView>('submit_consolidation_answer', {
+      input: {
+        sessionId: input.sessionId,
+        userText: input.userText,
+        whiteboardPngBase64: input.whiteboardPngBase64 ?? null,
+        whiteboardStrokesJson: input.whiteboardStrokesJson ?? null,
+        timerGemsAvailable: input.timerGemsAvailable,
+      },
+    });
+  }
+
+  const session = readBrowserConsolidation();
+  if (!session || session.sessionId !== input.sessionId) {
+    throw new Error('Consolidation session not found');
+  }
+  const item = session.items[session.currentItemIndex];
+  const isFirst = !item.firstAttemptDone;
+  const wasMastered = item.mastered;
+  const words = input.userText.trim().split(/\s+/).filter(Boolean);
+  const lower = input.userText.toLowerCase();
+
+  const newlyCleared: number[] = [];
+  item.criteria.forEach((crit, idx) => {
+    if (item.clearedIndices.includes(idx)) return;
+    const kws = crit
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 4);
+    if (kws.some((kw) => lower.includes(kw)) || (words.length >= 16 && idx === item.clearedIndices.length)) {
+      newlyCleared.push(idx);
+    }
+  });
+  if (newlyCleared.length === 0 && words.length >= 8) {
+    const nextIdx = item.criteria.findIndex((_, i) => !item.clearedIndices.includes(i));
+    if (nextIdx >= 0) newlyCleared.push(nextIdx);
+  }
+
+  item.clearedIndices = Array.from(new Set([...item.clearedIndices, ...newlyCleared])).sort(
+    (a, b) => a - b,
+  );
+  if (isFirst) {
+    item.firstAttemptDone = true;
+    item.firstAttemptMarks = Math.min(item.marks, item.clearedIndices.length);
+  }
+  if (item.clearedIndices.length >= item.criteria.length) {
+    item.mastered = true;
+  }
+
+  const concise = words.length >= 8 && words.length <= 55;
+  const ratio = item.firstAttemptMarks / Math.max(1, item.marks);
+  const ratingId = wasMastered
+    ? 'good'
+    : isFirst
+      ? item.firstAttemptMarks >= item.marks
+        ? concise
+          ? 'brilliant'
+          : 'best'
+        : ratio >= 0.75
+          ? 'excellent'
+          : ratio >= 0.5
+            ? 'good'
+            : item.firstAttemptMarks > 0
+              ? 'inaccuracy'
+              : 'mistake'
+      : newlyCleared.length > 0
+        ? 'good'
+        : 'inaccuracy';
+
+  const fsrsLabel =
+    item.firstAttemptMarks <= 0
+      ? 'Again'
+      : ratio < 0.5
+        ? 'Hard'
+        : item.firstAttemptMarks >= item.marks && concise
+          ? 'Easy'
+          : 'Good';
+  const nextDays =
+    fsrsLabel === 'Again' ? 0.01 : fsrsLabel === 'Hard' ? 1 : fsrsLabel === 'Good' ? 4 : 9;
+  const fsrsOutcome: FsrsOutcome = {
+    rating: fsrsLabel,
+    nextIntervalDays: nextDays,
+    nextIntervalLabel:
+      fsrsLabel === 'Again' ? 'In 15m' : nextDays === 1 ? 'Tomorrow' : `In ${nextDays}d`,
+    nextDueAt: new Date(Date.now() + nextDays * 86_400_000).toISOString(),
+    stability: Math.round((nextDays * 1.1 + 1.2) * 10) / 10,
+    difficulty: 4.8,
+    retrievabilityPct: 100,
+  };
+  if (isFirst) {
+    item.fsrsOutcome = fsrsOutcome;
+    const fsrsMap = readBrowserFsrs();
+    const prev = fsrsMap[item.conceptId];
+    fsrsMap[item.conceptId] = {
+      stability: fsrsOutcome.stability,
+      difficulty: fsrsOutcome.difficulty,
+      reps: (prev?.reps ?? 0) + 1,
+      lapses: (prev?.lapses ?? 0) + (fsrsLabel === 'Again' ? 1 : 0),
+      state: fsrsLabel === 'Again' ? 'relearning' : 'review',
+      dueAt: fsrsOutcome.nextDueAt,
+      lastReviewedAt: new Date().toISOString(),
+    };
+    writeBrowserFsrs(fsrsMap);
+  }
+
+  const gemsAwarded =
+    isFirst && item.firstAttemptMarks > 0
+      ? Math.round(Math.max(0, input.timerGemsAvailable) * ratio)
+      : 0;
+  const xpAwarded = item.mastered ? 20 : item.firstAttemptMarks > 0 ? 10 : 0;
+  session.totalGemsEarned += gemsAwarded;
+  session.totalXpEarned += xpAwarded;
+  const store = readBrowserStore();
+  store.bootstrap.profile.gems += gemsAwarded;
+  store.bootstrap.profile.xp += xpAwarded;
+  writeBrowserStore(store);
+
+  const remaining = Math.max(0, item.criteria.length - item.clearedIndices.length);
+  const evaluation: RatingEvaluation = {
+    ratingId,
+    marksAwarded: item.firstAttemptMarks,
+    marksTotal: item.marks,
+    isFirstAttempt: isFirst,
+    isPostMasteryFollowup: wasMastered,
+    concise: concise && item.firstAttemptMarks >= item.marks && isFirst,
+    rationale:
+      remaining === 0
+        ? 'All active-recall mark-scheme points explained cleanly.'
+        : `${remaining} remaining ${remaining === 1 ? 'criterion stays' : 'criteria stay'} hidden until explained.`,
+    criteria: redactBrowserCriteria(item.criteria, item.clearedIndices),
+  };
+
+  session.messages.push({
+    id: makeUuid(),
+    itemIndex: session.currentItemIndex,
+    conceptId: item.conceptId,
+    channel: 'student',
+    senderRole: 'user',
+    content: input.userText.trim(),
+    hasWhiteboard: Boolean(input.whiteboardPngBase64),
+    whiteboardPreviewDataUrl: input.whiteboardPngBase64 ?? null,
+    whiteboardStrokesJson: input.whiteboardPngBase64 ? (input.whiteboardStrokesJson ?? null) : null,
+    chessRating: ratingId,
+    marksAwarded: wasMastered ? null : item.firstAttemptMarks,
+    marksTotal: wasMastered ? null : item.marks,
+    marksLabel: null,
+    sourceLabel: null,
+    evaluation,
+    fsrsOutcome: isFirst ? fsrsOutcome : null,
+    gemsAwarded,
+    createdAt: new Date().toISOString(),
+  });
+
+  session.messages.push({
+    id: makeUuid(),
+    itemIndex: session.currentItemIndex,
+    conceptId: item.conceptId,
+    channel: 'student',
+    senderRole: 'student',
+    content:
+      remaining === 0
+        ? `Ooh, that totally clicks now on '${item.conceptTitle}'! Thanks for walking me through it — let me know when you're ready for the next one.`
+        : `That helps a bit, though I'm still hazy on ${remaining === 1 ? 'one last step' : 'a couple of steps'} — could you talk me through the link a little more clearly?`,
+    hasWhiteboard: false,
+    whiteboardPreviewDataUrl: null,
+    whiteboardStrokesJson: null,
+    chessRating: null,
+    marksAwarded: null,
+    marksTotal: null,
+    marksLabel: null,
+    sourceLabel: null,
+    evaluation: null,
+    fsrsOutcome: null,
+    gemsAwarded: 0,
+    createdAt: new Date().toISOString(),
+  });
+
+  writeBrowserConsolidation(session);
+  return toBrowserConsolidationView(session);
+}
+
+export async function sendConsolidationMentorMessage(input: {
+  sessionId: string;
+  userText: string;
+  whiteboardPngBase64?: string | null;
+  whiteboardStrokesJson?: string | null;
+}): Promise<ConsolidationSessionView> {
+  if (isTauriRuntime()) {
+    return invoke<ConsolidationSessionView>('send_consolidation_mentor_message', {
+      input: {
+        sessionId: input.sessionId,
+        userText: input.userText,
+        whiteboardPngBase64: input.whiteboardPngBase64 ?? null,
+        whiteboardStrokesJson: input.whiteboardStrokesJson ?? null,
+      },
+    });
+  }
+
+  const session = readBrowserConsolidation();
+  if (!session || session.sessionId !== input.sessionId) {
+    throw new Error('Consolidation session not found');
+  }
+  const item = session.items[session.currentItemIndex];
+  const remaining = Math.max(0, item.criteria.length - item.clearedIndices.length);
+  const mentorTurns = session.messages.filter(
+    (m) => m.itemIndex === session.currentItemIndex && m.channel === 'mentor' && m.senderRole === 'user',
+  ).length;
+
+  session.messages.push({
+    id: makeUuid(),
+    itemIndex: session.currentItemIndex,
+    conceptId: item.conceptId,
+    channel: 'mentor',
+    senderRole: 'user',
+    content: input.userText.trim(),
+    hasWhiteboard: Boolean(input.whiteboardPngBase64),
+    whiteboardPreviewDataUrl: input.whiteboardPngBase64 ?? null,
+    whiteboardStrokesJson: input.whiteboardPngBase64 ? (input.whiteboardStrokesJson ?? null) : null,
+    chessRating: null,
+    marksAwarded: null,
+    marksTotal: null,
+    marksLabel: null,
+    sourceLabel: null,
+    evaluation: null,
+    fsrsOutcome: null,
+    gemsAwarded: 0,
+    createdAt: new Date().toISOString(),
+  });
+
+  const hints = [
+    `Start by listing the key physical quantities in '${item.conceptTitle}' and how they depend on one another — then explain that link concisely to your student.`,
+    `Try sketching the setup on the whiteboard and stating what exact condition produces the observed outcome. (${remaining} ${remaining === 1 ? 'point' : 'points'} still left.)`,
+    `Check the units and sign convention of the quantities involved in '${item.conceptTitle}', then combine them step by step.`,
+  ];
+
+  session.messages.push({
+    id: makeUuid(),
+    itemIndex: session.currentItemIndex,
+    conceptId: item.conceptId,
+    channel: 'mentor',
+    senderRole: 'mentor',
+    content:
+      remaining === 0
+        ? "You've already covered every core point on this recall card! Click Next Card whenever you're ready."
+        : hints[mentorTurns % hints.length],
+    hasWhiteboard: false,
+    whiteboardPreviewDataUrl: null,
+    whiteboardStrokesJson: null,
+    chessRating: null,
+    marksAwarded: null,
+    marksTotal: null,
+    marksLabel: null,
+    sourceLabel: null,
+    evaluation: null,
+    fsrsOutcome: null,
+    gemsAwarded: 0,
+    createdAt: new Date().toISOString(),
+  });
+
+  writeBrowserConsolidation(session);
+  return toBrowserConsolidationView(session);
+}
+
+export async function advanceConsolidationItem(
+  sessionId: string,
+): Promise<ConsolidationSessionView> {
+  if (isTauriRuntime()) {
+    return invoke<ConsolidationSessionView>('advance_consolidation_item', { sessionId });
+  }
+  const session = readBrowserConsolidation();
+  if (!session || session.sessionId !== sessionId) {
+    throw new Error('Consolidation session not found');
+  }
+  const nextIdx = session.currentItemIndex + 1;
+  if (nextIdx >= session.items.length) {
+    session.status = 'completed';
+    session.totalXpEarned += 25;
+    writeBrowserConsolidation(session);
+    return toBrowserConsolidationView(session);
+  }
+  session.currentItemIndex = nextIdx;
+  const nextItem = session.items[nextIdx];
+  if (!session.messages.some((m) => m.itemIndex === nextIdx)) {
+    session.messages.push({
+      id: makeUuid(),
+      itemIndex: nextIdx,
+      conceptId: nextItem.conceptId,
+      channel: 'student',
+      senderRole: 'student',
+      content: nextItem.questionPrompt,
+      hasWhiteboard: false,
+      whiteboardPreviewDataUrl: null,
+      whiteboardStrokesJson: null,
+      chessRating: null,
+      marksAwarded: null,
+      marksTotal: nextItem.marks,
+      marksLabel: `${nextItem.marks} marks`,
+      sourceLabel: nextItem.sourceLabel,
+      evaluation: null,
+      fsrsOutcome: null,
+      gemsAwarded: 0,
+      createdAt: new Date().toISOString(),
+    });
+    session.messages.push({
+      id: makeUuid(),
+      itemIndex: nextIdx,
+      conceptId: nextItem.conceptId,
+      channel: 'mentor',
+      senderRole: 'mentor',
+      content: `Active recall for '${nextItem.conceptTitle}'. Try answering from memory first — message or speak to me anytime if you need a Socratic nudge without spoiling the mark scheme.`,
+      hasWhiteboard: false,
+      whiteboardPreviewDataUrl: null,
+      whiteboardStrokesJson: null,
+      chessRating: null,
+      marksAwarded: null,
+      marksTotal: null,
+      marksLabel: null,
+      sourceLabel: null,
+      evaluation: null,
+      fsrsOutcome: null,
+      gemsAwarded: 0,
+      createdAt: new Date().toISOString(),
+    });
+  }
+  writeBrowserConsolidation(session);
+  return toBrowserConsolidationView(session);
+}
+
+export async function syncConsolidationTimer(input: {
+  sessionId: string;
+  itemIndex: number;
+  timerStage: 'S1' | 'S2' | 'S3' | 'INF';
+  timerSecondsLeft: number | null;
+}): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>('sync_consolidation_timer', { input });
+    return;
+  }
+  const session = readBrowserConsolidation();
+  if (!session || session.sessionId !== input.sessionId) return;
+  const item = session.items[input.itemIndex];
+  if (item && !item.firstAttemptDone) {
+    item.timerStage = input.timerStage;
+    item.timerSecondsLeft = input.timerStage === 'INF' ? null : input.timerSecondsLeft;
+    writeBrowserConsolidation(session);
+  }
+}
+
+export async function cancelConsolidationSession(sessionId: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>('cancel_consolidation_session', { sessionId });
+    return;
+  }
+  const session = readBrowserConsolidation();
+  if (session && session.sessionId === sessionId) {
+    session.status = 'cancelled';
+    writeBrowserConsolidation(session);
+  }
 }
 

@@ -1,6 +1,7 @@
 mod ai;
 mod archive;
 mod commands;
+mod consolidation;
 mod db;
 mod error;
 mod ingestion;
@@ -68,6 +69,13 @@ pub fn run() {
             commands::advance_lesson_step,
             commands::submit_teaching_reply,
             commands::send_mentor_message,
+            commands::get_consolidation_queue,
+            commands::start_consolidation_session,
+            commands::submit_consolidation_answer,
+            commands::send_consolidation_mentor_message,
+            commands::advance_consolidation_item,
+            commands::sync_consolidation_timer,
+            commands::cancel_consolidation_session,
             commands::list_courses,
             commands::get_course_detail,
             commands::create_course,

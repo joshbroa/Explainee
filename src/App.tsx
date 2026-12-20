@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Clock, Layers, ShoppingBag, User } from 'lucide-react';
+import { Clock, ShoppingBag, User } from 'lucide-react';
 import { sfx } from './audio/sfx';
 import { stopSpeaking } from './audio/voice';
 import { AppShell } from './components/shell/AppShell';
@@ -15,6 +15,7 @@ import {
   NavSectionId,
   UpdatePreferencesInput,
 } from './types/domain';
+import { ConsolidationView } from './views/ConsolidationView';
 import { CoursesView } from './views/CoursesView';
 import { HomeView } from './views/HomeView';
 import { LessonRunnerView } from './views/LessonRunnerView';
@@ -257,17 +258,11 @@ export default function App() {
       )}
 
       {activeSection === 'consolidation' && (
-        <SectionStubView
-          title="Consolidation Hub & Active Recall Arena"
-          milestoneLabel="Milestone 5"
-          icon={Layers}
-          summary="FSRS spaced-repetition scheduler tracking every taught concept with dynamic ~5-minute active recall sessions."
-          bullets={[
-            'Official Rust fsrs memory states (stability, difficulty, due dates)',
-            'Due-concept queue grouped by course and topic',
-            'Active recall arena with border-only Chess ratings, spoiler protection, and stepped timers',
-          ]}
-          onReturnHome={handleSelectSection}
+        <ConsolidationView
+          profile={bootstrap.profile}
+          settings={bootstrap.settings}
+          onRefreshBootstrap={refreshBootstrap}
+          onNavigateCourses={() => handleSelectSection('courses')}
         />
       )}
 

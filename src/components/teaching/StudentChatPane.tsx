@@ -1,4 +1,4 @@
-import { FormEvent, RefObject, useEffect, useRef, useState } from 'react';
+import { FormEvent, ReactNode, RefObject, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   ArrowRight,
@@ -20,7 +20,7 @@ import {
   VoicePlaybackState,
 } from '../../audio/voice';
 import { CHESS_RATINGS, ChessRatingId, NORDIC } from '../../theme/nordic';
-import { AppSettings, SessionMessageDto } from '../../types/domain';
+import { AppSettings, FsrsOutcome, SessionMessageDto } from '../../types/domain';
 import { AGENT_CATALOG, AgentPortrait } from '../agents/AgentPortrait';
 import { ChessRatingGlyph } from './ChessRatingGlyph';
 
@@ -127,6 +127,14 @@ interface StudentChatPaneProps {
   onSendReply: (text: string) => Promise<boolean>;
   onAdvanceStep: () => Promise<void>;
   onLoadWhiteboardSnapshot: (msg: SessionMessageDto) => void;
+  headerBadge?: string;
+  headerExtra?: ReactNode;
+  canAdvance?: boolean;
+  nextStepLabel?: string;
+  advanceBannerText?: string;
+  fsrsByMsgId?: Record<string, FsrsOutcome>;
+  thinkingLabel?: string;
+  composerPlaceholder?: string;
 }
 
 export function StudentChatPane({
@@ -147,7 +155,17 @@ export function StudentChatPane({
   onSendReply,
   onAdvanceStep,
   onLoadWhiteboardSnapshot,
+  headerBadge,
+  headerExtra,
+  canAdvance,
+  nextStepLabel,
+  advanceBannerText,
+  fsrsByMsgId,
+  thinkingLabel,
+  composerPlaceholder,
 }: StudentChatPaneProps) {
+  const showAdvance = canAdvance ?? conceptMastered;
+  const resolvedNextLabel = nextStepLabel ?? (isFinalStep ? 'Complete Lesson' : 'Next Step');
   const [draft, setDraft] = useState('');
   const [inspectedMsgId, setInspectedMsgId] = useState<string | null>(null);
   const [playback, setPlayback] = useState<VoicePlaybackState>({
@@ -199,35 +217,45 @@ export function StudentChatPane({
               title={sending ? 'Responding...' : 'Listening'}
             />
           </div>
-          <h2 className={`truncate ${NORDIC.paneHeadingClass}`}>{agent.name}</h2>
+          <h2 className={`shrink-0 ${NORDIC.paneHeadingClass}`}>{agent.name}</h2>
+          {headerBadge && (
+            <span className="text-[11px] text-[#64748B] font-mono-tabular truncate min-w-0">
+              {headerBadge}
+            </span>
+          )}
           {sending && (
-            <span className="text-[11px] text-[#2563EB] font-medium">Responding...</span>
+            <span className="text-[11px] text-[#2563EB] font-medium truncate">
+              Responding...
+            </span>
           )}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {conceptMastered && (
+          {showAdvance && (
             <button
               type="button"
               onClick={() => void onAdvanceStep()}
               className={`h-7 px-2.5 inline-flex items-center gap-1 text-[12px] font-semibold cursor-pointer ${NORDIC.primaryBtn}`}
             >
-              <span>{isFinalStep ? 'Complete Lesson' : 'Next Step'}</span>
+              <span>{resolvedNextLabel}</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => {
-              sfx.play('ui_click');
-              onSwapFocus();
-            }}
-            className={`h-7 px-2.5 inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer ${NORDIC.ghostBtn}`}
-            title={isPrimary ? 'Swap Chat with Whiteboard' : 'Expand Chat to primary focus'}
-          >
-            <ArrowLeftRight className="w-3.5 h-3.5" />
-            <span>{isPrimary ? 'Swap Focus' : 'Expand Chat'}</span>
-          </button>
+          {headerExtra}
+          {!isPrimary && (
+            <button
+              type="button"
+              onClick={() => {
+                sfx.play('ui_click');
+                onSwapFocus();
+              }}
+              className={`h-7 px-2.5 inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer ${NORDIC.ghostBtn}`}
+              title="Expand Chat to primary focus"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+              <span>Expand Chat</span>
+            </button>
+          )}
         </div>
       </header>
 
@@ -366,6 +394,11 @@ export function StudentChatPane({
                 {msg.gemsAwarded > 0 && (
                   <span className="text-[11px] font-semibold text-[#0284C7] font-mono-tabular inline-flex items-center gap-0.5">
                     <Gem className="w-3 h-3" />+{msg.gemsAwarded}
+                  </span>
+                )}
+                {fsrsByMsgId?.[msg.id] && (
+                  <span className="text-[11px] font-medium text-[#2563EB] font-mono-tabular">
+                    FSRS {fsrsByMsgId[msg.id].rating} · {fsrsByMsgId[msg.id].nextIntervalLabel}
                   </span>
                 )}
                 {msg.evaluation && (
@@ -524,7 +557,9 @@ export function StudentChatPane({
                 <span className="w-1.5 h-1.5 rounded-full bg-[#2563EB] animate-bounce [animation-delay:150ms]" />
                 <span className="w-1.5 h-1.5 rounded-full bg-[#2563EB] animate-bounce [animation-delay:300ms]" />
               </span>
-              <span>{agent.name} is thinking...</span>
+              <span>
+                {thinkingLabel ?? `Coach Vera is grading · ${agent.name} is replying...`}
+              </span>
             </div>
           </div>
         )}
@@ -532,17 +567,18 @@ export function StudentChatPane({
 
       {/* Composer Dock with Stepped Fixed-Gem Turn Timer (hidden cleanly once gems are earned!) */}
       <form onSubmit={(e) => void handleSubmit(e)} className={`shrink-0 ${NORDIC.composerOuter}`}>
-        {conceptMastered && (
+        {showAdvance && (
           <div className="mb-2 px-3 py-1.5 rounded-md bg-[#F0FDF4] border border-[#BBF7D0] flex items-center justify-between gap-3 text-[12px]">
             <span className="text-[#166534] font-medium">
-              Concept mastered — click {isFinalStep ? 'Complete Lesson' : 'Next Step'} when ready.
+              {advanceBannerText ??
+                `Concept mastered — click ${resolvedNextLabel} when ready.`}
             </span>
             <button
               type="button"
               onClick={() => void onAdvanceStep()}
               className="text-[#16A34A] hover:text-[#15803D] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
             >
-              <span>{isFinalStep ? 'Complete' : 'Continue'}</span>
+              <span>{resolvedNextLabel}</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -632,9 +668,10 @@ export function StudentChatPane({
                 }
               }}
               placeholder={
-                conceptMastered
-                  ? `Concept mastered — click Next Step, or ask ${agent.name} anything else...`
-                  : `Explain clearly to ${agent.name}...`
+                composerPlaceholder ??
+                (showAdvance
+                  ? `Ready to advance — click ${resolvedNextLabel}, or ask ${agent.name} anything else...`
+                  : `Explain clearly to ${agent.name}...`)
               }
               className="flex-1 min-w-0 resize-none bg-transparent outline-none text-[13px] leading-snug text-[#0F172A] placeholder:text-[#94A3B8]"
             />
