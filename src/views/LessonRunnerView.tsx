@@ -101,6 +101,20 @@ export function LessonRunnerView({
   const activeStep = session.steps[session.currentStepIndex];
   const activeConcept = session.concepts.find((c) => c.id === activeStep?.conceptId) ?? null;
 
+  // Alt+W toggles Whiteboard <-> Student Chat focus in Teach steps
+  useEffect(() => {
+    if (activeStep?.mode !== 'teach') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'w') {
+        e.preventDefault();
+        sfx.play('ui_click');
+        setSwappedFocus((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeStep?.mode]);
+
   const flushTimerToStorage = useCallback(
     (conceptId: string, stage: TimerStageId, secs: number | null) => {
       timerCacheRef.current[conceptId] = { stage, secondsLeft: secs };

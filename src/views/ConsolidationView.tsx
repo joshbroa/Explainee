@@ -187,6 +187,20 @@ export function ConsolidationView({
   const showActiveArena = Boolean(isActiveSprint && inArena);
   const showGemTimer = Boolean(showActiveArena && activeItem && !activeItem.firstAttemptDone);
 
+  // Alt+W toggles Whiteboard <-> Student Chat focus inside active Consolidation Arena
+  useEffect(() => {
+    if (!showActiveArena) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'w') {
+        e.preventDefault();
+        sfx.play('ui_click');
+        setSwappedFocus((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showActiveArena]);
+
   // Sync timer when switching to a new item index inside an active sprint
   useEffect(() => {
     if (!session || !activeItem) return;

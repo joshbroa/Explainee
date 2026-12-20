@@ -13,6 +13,7 @@ interface AppShellProps {
   profile: UserProfile;
   onToggleNav: () => void;
   onSelectSection: (section: NavSectionId) => void;
+  onOpenShortcuts?: () => void;
   children: ReactNode;
 }
 
@@ -25,6 +26,7 @@ export function AppShell({
   profile,
   onToggleNav,
   onSelectSection,
+  onOpenShortcuts,
   children,
 }: AppShellProps) {
   return (
@@ -36,6 +38,7 @@ export function AppShell({
         expanded={navExpanded}
         onToggleExpand={onToggleNav}
         onSelectSection={onSelectSection}
+        onOpenShortcuts={onOpenShortcuts}
       />
 
       <div className="relative z-10 flex-1 min-w-0 h-full flex flex-col overflow-hidden">
