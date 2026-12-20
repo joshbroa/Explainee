@@ -242,18 +242,20 @@ export function StudentChatPane({
             </button>
           )}
           {headerExtra}
-          <button
-            type="button"
-            onClick={() => {
-              sfx.play('ui_click');
-              onSwapFocus();
-            }}
-            className={`h-7 px-2.5 inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer ${NORDIC.ghostBtn}`}
-            title={isPrimary ? 'Swap Chat with Whiteboard' : 'Expand Chat to primary focus'}
-          >
-            <ArrowLeftRight className="w-3.5 h-3.5" />
-            <span>{isPrimary ? 'Swap Focus' : 'Expand Chat'}</span>
-          </button>
+          {!isPrimary && (
+            <button
+              type="button"
+              onClick={() => {
+                sfx.play('ui_click');
+                onSwapFocus();
+              }}
+              className={`h-7 px-2.5 inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer ${NORDIC.ghostBtn}`}
+              title="Expand Chat to primary focus"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+              <span>Expand Chat</span>
+            </button>
+          )}
         </div>
       </header>
 

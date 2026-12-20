@@ -27,7 +27,6 @@ interface HomeViewProps {
   bootstrap: BootstrapState;
   onNavigate: (section: NavSectionId) => void;
   onOpenCourse: (courseId: string | null) => void;
-  onLaunchQuickConsolidation?: () => void;
 }
 
 const WEEK_DAYS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
@@ -36,7 +35,6 @@ export function HomeView({
   bootstrap,
   onNavigate,
   onOpenCourse,
-  onLaunchQuickConsolidation,
 }: HomeViewProps) {
   const [courses, setCourses] = useState<CourseSummary[]>([]);
   const [recallQueue, setRecallQueue] = useState<ConsolidationQueueView | null>(null);
@@ -326,11 +324,7 @@ export function HomeView({
             type="button"
             onClick={() => {
               sfx.play('nav_switch');
-              if (onLaunchQuickConsolidation && (recallQueue?.totalTracked ?? 0) > 0) {
-                onLaunchQuickConsolidation();
-              } else {
-                onNavigate('consolidation');
-              }
+              onNavigate('consolidation');
             }}
             className={`w-full h-9 inline-flex items-center justify-center gap-2 text-[12px] font-semibold cursor-pointer ${
               (recallQueue?.dueCount ?? counts.dueReviewsCount) > 0
@@ -341,7 +335,7 @@ export function HomeView({
             <Layers className="w-3.5 h-3.5" />
             <span>
               {(recallQueue?.dueCount ?? counts.dueReviewsCount) > 0
-                ? `Start 5-Min Recall Sprint (${recallQueue?.dueCount ?? counts.dueReviewsCount} Due)`
+                ? `Open Consolidation Hub (${recallQueue?.dueCount ?? counts.dueReviewsCount} Due)`
                 : 'Open Consolidation Hub'}
             </span>
           </button>

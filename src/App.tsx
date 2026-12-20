@@ -46,7 +46,6 @@ export default function App() {
   const [studioLessonId, setStudioLessonId] = useState<string | null>(null);
   const [activeCourseTitle, setActiveCourseTitle] = useState<string | null>(null);
   const [activeSession, setActiveSession] = useState<LessonSessionView | null>(null);
-  const [autoLaunchRecall, setAutoLaunchRecall] = useState(false);
 
   const refreshBootstrap = useCallback(async () => {
     try {
@@ -222,10 +221,6 @@ export default function App() {
           bootstrap={bootstrap}
           onNavigate={handleSelectSection}
           onOpenCourse={handleOpenCourse}
-          onLaunchQuickConsolidation={() => {
-            setAutoLaunchRecall(true);
-            handleSelectSection('consolidation');
-          }}
         />
       )}
 
@@ -266,8 +261,6 @@ export default function App() {
         <ConsolidationView
           profile={bootstrap.profile}
           settings={bootstrap.settings}
-          autoLaunchSprint={autoLaunchRecall}
-          onAutoLaunchConsumed={() => setAutoLaunchRecall(false)}
           onRefreshBootstrap={refreshBootstrap}
           onNavigateCourses={() => handleSelectSection('courses')}
         />

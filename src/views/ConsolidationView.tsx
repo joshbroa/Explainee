@@ -63,8 +63,6 @@ interface FlyingGemBurst {
 interface ConsolidationViewProps {
   profile: UserProfile;
   settings: AppSettings;
-  autoLaunchSprint?: boolean;
-  onAutoLaunchConsumed?: () => void;
   onRefreshBootstrap: () => Promise<void>;
   onNavigateCourses: () => void;
 }
@@ -72,14 +70,12 @@ interface ConsolidationViewProps {
 export function ConsolidationView({
   profile,
   settings,
-  autoLaunchSprint,
-  onAutoLaunchConsumed,
   onRefreshBootstrap,
   onNavigateCourses,
 }: ConsolidationViewProps) {
   const [queue, setQueue] = useState<ConsolidationQueueView | null>(null);
   const [session, setSession] = useState<ConsolidationSessionView | null>(null);
-  const [inArena, setInArena] = useState(true);
+  const [inArena, setInArena] = useState(false);
   const [selectedConceptId, setSelectedConceptId] = useState<string | null>(null);
   const [loadingQueue, setLoadingQueue] = useState(true);
   const [startingSprint, setStartingSprint] = useState(false);
@@ -185,24 +181,6 @@ export function ConsolidationView({
     },
     [loadQueue],
   );
-
-  // Support direct 1-click launch from Home Dashboard "Start 5-Min Recall Sprint"
-  useEffect(() => {
-    if (!autoLaunchSprint || loadingQueue || startingSprint) return;
-    onAutoLaunchConsumed?.();
-    if (session && session.status === 'active') {
-      setInArena(true);
-    } else {
-      void handleStartSprint();
-    }
-  }, [
-    autoLaunchSprint,
-    loadingQueue,
-    startingSprint,
-    session,
-    onAutoLaunchConsumed,
-    handleStartSprint,
-  ]);
 
   const activeItem = session?.activeItem ?? null;
   const isActiveSprint = Boolean(session && session.status === 'active' && activeItem);
