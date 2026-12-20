@@ -252,26 +252,40 @@ export function ProfileView({ profile, onBootstrapChange }: ProfileViewProps) {
         <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
           {activeTab === 'skin' && (
             <div className="grid grid-cols-4 gap-2.5">
-              {AVATAR_PALETTES.skin.map((s) => {
+              {AVATAR_PALETTES.skin.map((s, idx) => {
                 const active = avatarConfig.skin === s.id;
                 return (
                   <button
                     key={s.id}
                     type="button"
                     onClick={() => void handleSelectOption('skin', s.id)}
-                    className={`p-2.5 rounded-lg border flex flex-col items-center gap-2 transition-colors cursor-pointer ${
+                    aria-label={`Skin tone ${idx + 1}`}
+                    className={`p-3 rounded-lg border flex flex-col items-center gap-2 transition-colors cursor-pointer ${
                       active
-                        ? 'border-[#2563EB] bg-[#EFF6FF]/60 text-[#2563EB] font-semibold'
-                        : 'border-[#E2E8F0] text-[#334155] hover:bg-[#F8FAFC]'
+                        ? 'border-[#2563EB] bg-[#EFF6FF]/70 ring-1 ring-[#2563EB]/30'
+                        : 'border-[#E2E8F0] hover:bg-[#F8FAFC]'
                     }`}
                   >
-                    <UserProfileAvatar
-                      size={48}
-                      config={{ ...avatarConfig, skin: s.id }}
-                      roundedClass="rounded-xl"
-                      uidPrefix={`p-skin-${s.id}`}
+                    <div className="relative">
+                      <UserProfileAvatar
+                        size={54}
+                        config={{ ...avatarConfig, skin: s.id }}
+                        roundedClass="rounded-xl"
+                        uidPrefix={`p-skin-${s.id}`}
+                        title={`Skin tone ${idx + 1}`}
+                      />
+                      {active && (
+                        <span className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-[#2563EB] text-white inline-flex items-center justify-center ring-2 ring-white">
+                          <Check className="w-2.5 h-2.5 stroke-[3]" />
+                        </span>
+                      )}
+                    </div>
+                    <span
+                      className="w-6 h-2 rounded-full border border-black/10"
+                      style={{
+                        background: `linear-gradient(90deg, ${s.top} 0%, ${s.bottom} 100%)`,
+                      }}
                     />
-                    <span className="text-[11px] truncate max-w-full">{s.label}</span>
                   </button>
                 );
               })}
