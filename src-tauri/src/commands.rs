@@ -12,6 +12,10 @@ use crate::ai::mcp_server::{EmbeddedMcpManager, McpServerStatus};
 use crate::ai::secrets::{delete_api_key, list_key_statuses, set_api_key, KeySlotStatus};
 use crate::ai::{resolve_provider, AiProviderConfig, CliToolStatus, ProviderHealth};
 use crate::archive;
+use crate::consolidation::{
+    self, ConsolidationQueueView, ConsolidationSessionView, StartConsolidationInput,
+    SubmitConsolidationAnswerInput, SyncConsolidationTimerInput,
+};
 use crate::db::Database;
 use crate::error::AppResult;
 use crate::lesson_engine::{
@@ -234,6 +238,55 @@ pub async fn send_mentor_message(
     input: SendMentorMessageInput,
 ) -> AppResult<LessonSessionView> {
     lesson_engine::send_mentor_message(&db, input).await
+}
+
+// --- Consolidation (FSRS Spaced Repetition & Active Recall Arena) ---
+
+#[tauri::command]
+pub fn get_consolidation_queue(
+    db: State<'_, Arc<Database>>,
+) -> AppResult<ConsolidationQueueView> {
+    consolidation::get_consolidation_queue(&db)
+}
+
+#[tauri::command]
+pub async fn start_consolidation_session(
+    db: State<'_, Arc<Database>>,
+    input: StartConsolidationInput,
+) -> AppResult<ConsolidationSessionView> {
+    consolidation::start_consolidation_session(&db, input).await
+}
+
+#[tauri::command]
+pub async fn submit_consolidation_answer(
+    db: State<'_, Arc<Database>>,
+    input: SubmitConsolidationAnswerInput,
+) -> AppResult<ConsolidationSessionView> {
+    consolidation::submit_consolidation_answer(&db, input).await
+}
+
+#[tauri::command]
+pub fn advance_consolidation_item(
+    db: State<'_, Arc<Database>>,
+    session_id: String,
+) -> AppResult<ConsolidationSessionView> {
+    consolidation::advance_consolidation_item(&db, &session_id)
+}
+
+#[tauri::command]
+pub fn sync_consolidation_timer(
+    db: State<'_, Arc<Database>>,
+    input: SyncConsolidationTimerInput,
+) -> AppResult<()> {
+    consolidation::sync_consolidation_timer(&db, input)
+}
+
+#[tauri::command]
+pub fn cancel_consolidation_session(
+    db: State<'_, Arc<Database>>,
+    session_id: String,
+) -> AppResult<()> {
+    consolidation::cancel_consolidation_session(&db, &session_id)
 }
 
 // --- Courses ---

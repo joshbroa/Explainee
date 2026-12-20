@@ -59,7 +59,7 @@ try {
         return
     }
 
-    # 5. Load prepared milestone commit message automatically
+    # 5. Load prepared milestone commit message & Cargo.toml version automatically
     $milestoneMsg = ""
     if (Test-Path ".milestone-message") {
         $firstLine = Get-Content -LiteralPath ".milestone-message" -ErrorAction SilentlyContinue | Where-Object { $_.Trim() -ne "" } | Select-Object -First 1
@@ -73,8 +73,20 @@ try {
         $milestoneMsg = "Milestone release ($(Get-Date -Format 'yyyy-MM-dd HH:mm'))"
     }
 
+    $detectedVersion = ""
+    if (Test-Path "src-tauri/Cargo.toml") {
+        $cargoContent = Get-Content -LiteralPath "src-tauri/Cargo.toml" -Raw -ErrorAction SilentlyContinue
+        if ($cargoContent -match '(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"') {
+            $detectedVersion = "v$($Matches[1])"
+        }
+    }
+
     Write-Host "Prepared milestone commit message:" -ForegroundColor White
     Write-Host "  $milestoneMsg" -ForegroundColor Green
+    if ($detectedVersion) {
+        Write-Host "Detected release version (from src-tauri/Cargo.toml):" -ForegroundColor White
+        Write-Host "  $detectedVersion" -ForegroundColor Cyan
+    }
     Write-Host ""
 
     # [1/6] Fetch origin
@@ -163,10 +175,24 @@ try {
         return
     }
 
-    # Optional version tag
-    Write-Host ""
-    Write-Host "Optional: Enter a version tag to create and push (e.g. v0.1.0), or press Enter to skip:"
-    $versionTag = (Read-Host ">").Trim()
+    # Automatic version tagging from src-tauri/Cargo.toml (with safe duplicate check)
+    $versionTag = ""
+    if ($detectedVersion) {
+        $tagExists = (Invoke-Git -GitArgs @("rev-parse", "--verify", "--quiet", "refs/tags/$detectedVersion") -Quiet) -eq 0
+        if ($tagExists) {
+            Write-Host ""
+            Write-Host "[NOTE] Tag '$detectedVersion' already exists. Enter a new tag (e.g. v0.5.1) or press Enter to skip:" -ForegroundColor Yellow
+            $versionTag = (Read-Host ">").Trim()
+        } else {
+            Write-Host ""
+            Write-Host "Automatically tagging release as '$detectedVersion' (from src-tauri/Cargo.toml)..." -ForegroundColor Cyan
+            $versionTag = $detectedVersion
+        }
+    } else {
+        Write-Host ""
+        Write-Host "Optional: Enter a version tag to create and push (e.g. v0.5.0), or press Enter to skip:"
+        $versionTag = (Read-Host ">").Trim()
+    }
     if ($versionTag) {
         if ((Invoke-Git -GitArgs @("tag", "-a", $versionTag, "-m", $milestoneMsg)) -ne 0) {
             Write-Host "[WARNING] Could not create tag '$versionTag'. Continuing..." -ForegroundColor Yellow

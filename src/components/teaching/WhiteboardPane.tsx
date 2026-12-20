@@ -603,11 +603,11 @@ export const WhiteboardPane = forwardRef<WhiteboardHandle, WhiteboardPaneProps>(
           />
         </div>
 
-        {/* Docked Bottom Toolbar (ZERO manual attach/detach buttons; includes Pan & Zoom controls) */}
+        {/* Docked Bottom Toolbar (ZERO manual attach/detach buttons; wraps cleanly in narrow panes) */}
         <div
-          className={`h-10 px-2.5 flex items-center justify-between gap-1.5 shrink-0 select-none overflow-x-auto ${NORDIC.toolbarSurface}`}
+          className={`min-h-10 py-1.5 px-2.5 flex flex-wrap items-center justify-between gap-1.5 shrink-0 select-none ${NORDIC.toolbarSurface}`}
         >
-          <div className="flex items-center gap-0.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-0.5">
             {(
               [
                 { id: 'pen', icon: Pencil, title: 'Pen' },

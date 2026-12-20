@@ -297,7 +297,7 @@ pub fn build_redacted_criteria(
 
 /// Frames dry imperative exam worksheet prompts into varied, organic peer-student questions.
 /// Already-conversational prompts (written naturally by the AI Lesson Builder or author) are returned untouched!
-fn frame_as_student_question(raw: &str, concept_id: &str) -> String {
+pub(crate) fn frame_as_student_question(raw: &str, concept_id: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return "Could we walk through how this concept works together? I want to make sure I actually understand the reasoning behind it.".into();
@@ -423,7 +423,7 @@ pub fn compute_chess_rating(
 /// Calibrates an LLM-suggested Chess rating with deterministic fairness guardrails so
 /// partial-credit answers never receive an unfair Blunder (??) and full-mark concise answers
 /// earn Brilliant (!!).
-fn calibrate_chess_rating(
+pub(crate) fn calibrate_chess_rating(
     llm_suggested: Option<&str>,
     marks_awarded: i64,
     marks_total: i64,
@@ -731,7 +731,7 @@ pub fn advance_lesson_step(
 }
 
 /// Deterministic keyword/coverage evaluator fallback (used by Offline Demo Provider or if LLM JSON parsing fails)
-fn heuristic_evaluate(
+pub(crate) fn heuristic_evaluate(
     user_text: &str,
     criteria: &[String],
     already_cleared: &HashSet<usize>,
@@ -1136,6 +1136,16 @@ Student persona context: {}\nMentor context: {}",
         db.award_xp_and_gems(xp_awarded, gems_awarded)?;
         state.total_gems_earned += gems_awarded;
         state.total_xp_earned += xp_awarded;
+    }
+
+    // Automatically record FSRS spaced-repetition memory state on the first scored attempt
+    if is_first_attempt {
+        let fsrs_rating = crate::consolidation::map_performance_to_fsrs_rating(
+            marks_awarded_this_question,
+            total_marks,
+            rating_id,
+        );
+        let _ = crate::consolidation::record_concept_review(db, &concept.id, fsrs_rating);
     }
 
     // Persist user message + evaluation + whiteboard strokes

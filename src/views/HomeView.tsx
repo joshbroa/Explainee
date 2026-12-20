@@ -14,20 +14,32 @@ import {
 } from 'lucide-react';
 import { sfx } from '../audio/sfx';
 import { ChessRatingGlyph } from '../components/teaching/ChessRatingGlyph';
-import { listCourses } from '../lib/tauri';
+import { getConsolidationQueue, listCourses } from '../lib/tauri';
 import { CHESS_RATING_ORDER, CHESS_RATINGS, NORDIC } from '../theme/nordic';
-import { BootstrapState, CourseSummary, NavSectionId } from '../types/domain';
+import {
+  BootstrapState,
+  ConsolidationQueueView,
+  CourseSummary,
+  NavSectionId,
+} from '../types/domain';
 
 interface HomeViewProps {
   bootstrap: BootstrapState;
   onNavigate: (section: NavSectionId) => void;
   onOpenCourse: (courseId: string | null) => void;
+  onLaunchQuickConsolidation?: () => void;
 }
 
 const WEEK_DAYS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
 
-export function HomeView({ bootstrap, onNavigate, onOpenCourse }: HomeViewProps) {
+export function HomeView({
+  bootstrap,
+  onNavigate,
+  onOpenCourse,
+  onLaunchQuickConsolidation,
+}: HomeViewProps) {
   const [courses, setCourses] = useState<CourseSummary[]>([]);
+  const [recallQueue, setRecallQueue] = useState<ConsolidationQueueView | null>(null);
   const { profile, counts, settings } = bootstrap;
 
   useEffect(() => {
@@ -39,10 +51,17 @@ export function HomeView({ bootstrap, onNavigate, onOpenCourse }: HomeViewProps)
       .catch(() => {
         if (mounted) setCourses([]);
       });
+    getConsolidationQueue()
+      .then((q) => {
+        if (mounted) setRecallQueue(q);
+      })
+      .catch(() => {
+        if (mounted) setRecallQueue(null);
+      });
     return () => {
       mounted = false;
     };
-  }, [bootstrap.counts.coursesCount, bootstrap.counts.lessonsCount]);
+  }, [bootstrap.counts.coursesCount, bootstrap.counts.lessonsCount, bootstrap.counts.dueReviewsCount]);
 
   const xpPct = Math.min(
     100,
@@ -280,12 +299,21 @@ export function HomeView({ bootstrap, onNavigate, onOpenCourse }: HomeViewProps)
           <div className="grid grid-cols-3 divide-x divide-[#E2E8F0] border border-[#E2E8F0] rounded-lg bg-[#F8FAFC] py-2.5 text-center">
             <div>
               <div className="text-[14px] font-bold text-[#0F172A] font-mono-tabular">
-                {counts.dueReviewsCount}
+                {recallQueue ? recallQueue.dueCount : counts.dueReviewsCount}
               </div>
               <div className="text-[11px] text-[#64748B]">Due today</div>
             </div>
             <div>
-              <div className="text-[14px] font-bold text-[#16A34A] font-mono-tabular">--</div>
+              <div className="text-[14px] font-bold text-[#16A34A] font-mono-tabular">
+                {(() => {
+                  const items = recallQueue?.groups.flatMap((g) => g.items) ?? [];
+                  if (items.length === 0) return '--';
+                  const avg = Math.round(
+                    items.reduce((acc, i) => acc + i.retrievabilityPct, 0) / items.length,
+                  );
+                  return `${avg}%`;
+                })()}
+              </div>
               <div className="text-[11px] text-[#64748B]">Retention</div>
             </div>
             <div>
@@ -298,12 +326,24 @@ export function HomeView({ bootstrap, onNavigate, onOpenCourse }: HomeViewProps)
             type="button"
             onClick={() => {
               sfx.play('nav_switch');
-              onNavigate('consolidation');
+              if (onLaunchQuickConsolidation && (recallQueue?.totalTracked ?? 0) > 0) {
+                onLaunchQuickConsolidation();
+              } else {
+                onNavigate('consolidation');
+              }
             }}
-            className={`w-full h-9 inline-flex items-center justify-center gap-2 text-[12px] font-semibold cursor-pointer ${NORDIC.secondaryBtn}`}
+            className={`w-full h-9 inline-flex items-center justify-center gap-2 text-[12px] font-semibold cursor-pointer ${
+              (recallQueue?.dueCount ?? counts.dueReviewsCount) > 0
+                ? NORDIC.primaryBtn
+                : NORDIC.secondaryBtn
+            }`}
           >
             <Layers className="w-3.5 h-3.5" />
-            <span>Open Consolidation Hub</span>
+            <span>
+              {(recallQueue?.dueCount ?? counts.dueReviewsCount) > 0
+                ? `Start 5-Min Recall Sprint (${recallQueue?.dueCount ?? counts.dueReviewsCount} Due)`
+                : 'Open Consolidation Hub'}
+            </span>
           </button>
         </section>
 

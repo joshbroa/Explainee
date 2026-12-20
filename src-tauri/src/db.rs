@@ -42,6 +42,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "003_whiteboard_strokes",
         sql: include_str!("../migrations/003_whiteboard_strokes.sql"),
     },
+    Migration {
+        version: 4,
+        name: "004_consolidation_sessions",
+        sql: include_str!("../migrations/004_consolidation_sessions.sql"),
+    },
 ];
 
 pub struct Database {
@@ -818,6 +823,34 @@ impl Database {
             .collect::<Result<Vec<_>, _>>()?;
 
         Ok(rows)
+    }
+
+    pub fn get_concept_by_id(&self, concept_id: &str) -> AppResult<ConceptRecord> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT id, lesson_id, title, sort_order, teaching_goal, slide_deck_json,
+                    student_prompt_context, mentor_prompt_context, question_bank_json,
+                    created_at, updated_at
+             FROM concepts WHERE id = ?1",
+            params![concept_id],
+            |row| {
+                Ok(ConceptRecord {
+                    id: row.get(0)?,
+                    lesson_id: row.get(1)?,
+                    title: row.get(2)?,
+                    sort_order: row.get(3)?,
+                    teaching_goal: row.get(4)?,
+                    slide_deck_json: row.get(5)?,
+                    student_prompt_context: row.get(6)?,
+                    mentor_prompt_context: row.get(7)?,
+                    question_bank_json: row.get(8)?,
+                    created_at: row.get(9)?,
+                    updated_at: row.get(10)?,
+                })
+            },
+        )
+        .optional()?
+        .ok_or_else(|| AppError::Validation(format!("Concept '{concept_id}' not found")))
     }
 
     pub fn create_concept(&self, input: CreateConceptInput) -> AppResult<ConceptRecord> {
