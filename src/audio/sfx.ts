@@ -67,6 +67,8 @@ class SfxEngine {
   private ctx: AudioContext | null = null;
   private buffers = new Map<AssetKey, AudioBuffer>();
   private loading = new Map<AssetKey, Promise<AudioBuffer | null>>();
+  private activeSources = new Set<AudioBufferSourceNode>();
+  private activeFallbackElements = new Set<HTMLAudioElement>();
   private preloaded = false;
   private muted = false;
   private volume = 0.7; // 0.0 .. 1.0
@@ -161,6 +163,14 @@ class SfxEngine {
 
     source.connect(gainNode);
     gainNode.connect(ctx.destination);
+
+    // Keep strong reference until playback completes so tails never drop mid-decay
+    this.activeSources.add(source);
+    source.onended = () => {
+      this.activeSources.delete(source);
+      source.disconnect();
+      gainNode.disconnect();
+    };
     source.start(0);
   }
 
@@ -168,7 +178,13 @@ class SfxEngine {
     try {
       const audio = new Audio(`/sfx/${key}.mp3`);
       audio.volume = Math.max(0, Math.min(1, CUE_GAIN[key] * this.volume));
-      void audio.play();
+      this.activeFallbackElements.add(audio);
+      const cleanup = () => {
+        this.activeFallbackElements.delete(audio);
+      };
+      audio.addEventListener('ended', cleanup, { once: true });
+      audio.addEventListener('error', cleanup, { once: true });
+      void audio.play().catch(cleanup);
     } catch {
       // Ignore autoplay blocks prior to user interaction
     }
