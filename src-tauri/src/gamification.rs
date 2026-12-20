@@ -390,6 +390,18 @@ pub fn build_shop_catalog() -> Vec<ShopItemDto> {
             duration_minutes: None,
         },
         ShopItemDto {
+            id: "cosmetic:glasses:aviator".into(),
+            category: "avatar_cosmetic".into(),
+            name: "Studio Aviator Glasses".into(),
+            subtitle: "Avatar Glasses".into(),
+            description: "Tinted slate-rimmed studio aviators for effortless exam composure.".into(),
+            price_gems: 80,
+            cosmetic_slot: Some("glasses".into()),
+            cosmetic_value: Some("aviator".into()),
+            multiplier: None,
+            duration_minutes: None,
+        },
+        ShopItemDto {
             id: "cosmetic:hat:headphones".into(),
             category: "avatar_cosmetic".into(),
             name: "Studio Headphones".into(),
@@ -410,6 +422,18 @@ pub fn build_shop_catalog() -> Vec<ShopItemDto> {
             price_gems: 95,
             cosmetic_slot: Some("hat".into()),
             cosmetic_value: Some("beret".into()),
+            multiplier: None,
+            duration_minutes: None,
+        },
+        ShopItemDto {
+            id: "cosmetic:hat:gradCap".into(),
+            category: "avatar_cosmetic".into(),
+            name: "Graduation Cap".into(),
+            subtitle: "Avatar Headwear".into(),
+            description: "Academic mortarboard with gold tassel celebrating concept mastery.".into(),
+            price_gems: 135,
+            cosmetic_slot: Some("hat".into()),
+            cosmetic_value: Some("gradCap".into()),
             multiplier: None,
             duration_minutes: None,
         },
@@ -438,6 +462,18 @@ pub fn build_shop_catalog() -> Vec<ShopItemDto> {
             duration_minutes: None,
         },
         ShopItemDto {
+            id: "cosmetic:outfit:varsity".into(),
+            category: "avatar_cosmetic".into(),
+            name: "Nordic Varsity Jacket".into(),
+            subtitle: "Avatar Outfit".into(),
+            description: "Obsidian-and-frost scholar varsity jacket with cobalt trim.".into(),
+            price_gems: 130,
+            cosmetic_slot: Some("outfit".into()),
+            cosmetic_value: Some("varsity".into()),
+            multiplier: None,
+            duration_minutes: None,
+        },
+        ShopItemDto {
             id: "cosmetic:deskPet:cat".into(),
             category: "avatar_cosmetic".into(),
             name: "Grey Desk Cat".into(),
@@ -462,6 +498,30 @@ pub fn build_shop_catalog() -> Vec<ShopItemDto> {
             duration_minutes: None,
         },
         ShopItemDto {
+            id: "cosmetic:deskPet:fox".into(),
+            category: "avatar_cosmetic".into(),
+            name: "Tiny Study Fox".into(),
+            subtitle: "Avatar Desk Pet".into(),
+            description: "Clever pocket fox companion keeping watch beside your notes.".into(),
+            price_gems: 150,
+            cosmetic_slot: Some("deskPet".into()),
+            cosmetic_value: Some("fox".into()),
+            multiplier: None,
+            duration_minutes: None,
+        },
+        ShopItemDto {
+            id: "cosmetic:hairColor:indigo".into(),
+            category: "avatar_cosmetic".into(),
+            name: "Midnight Blue Hair Dye".into(),
+            subtitle: "Avatar Hair Colour".into(),
+            description: "Deep cobalt-midnight hair tone with bright electric highlights.".into(),
+            price_gems: 70,
+            cosmetic_slot: Some("hairColor".into()),
+            cosmetic_value: Some("indigo".into()),
+            multiplier: None,
+            duration_minutes: None,
+        },
+        ShopItemDto {
             id: "cosmetic:hairColor:teal".into(),
             category: "avatar_cosmetic".into(),
             name: "Nordic Teal Hair Dye".into(),
@@ -478,10 +538,22 @@ pub fn build_shop_catalog() -> Vec<ShopItemDto> {
             category: "avatar_cosmetic".into(),
             name: "Glacier Teal Backdrop".into(),
             subtitle: "Avatar Backdrop".into(),
-            description: "Cool luminous glacier-teal gradient backdrop for your profile.".into(),
+            description: "Cool luminous glacier-teal gradient backdrop with studio rings.".into(),
             price_gems: 75,
             cosmetic_slot: Some("backdrop".into()),
             cosmetic_value: Some("glacierTeal".into()),
+            multiplier: None,
+            duration_minutes: None,
+        },
+        ShopItemDto {
+            id: "cosmetic:backdrop:aurora".into(),
+            category: "avatar_cosmetic".into(),
+            name: "Aurora Cobalt Backdrop".into(),
+            subtitle: "Avatar Backdrop".into(),
+            description: "Radiant Nordic sky-and-cobalt gradient backdrop with luminous rings.".into(),
+            price_gems: 95,
+            cosmetic_slot: Some("backdrop".into()),
+            cosmetic_value: Some("aurora".into()),
             multiplier: None,
             duration_minutes: None,
         },
@@ -1686,10 +1758,10 @@ mod tests {
 
         // Update avatar config
         let mut cfg = AvatarConfig::default();
-        cfg.hair_style = "spiky".into();
+        cfg.hair_style = "quiff".into();
         cfg.skin = "medium".into();
         let after_av = db.update_avatar_config(cfg).unwrap();
-        assert_eq!(after_av.profile.avatar_config.hair_style, "spiky");
+        assert_eq!(after_av.profile.avatar_config.hair_style, "quiff");
         assert_eq!(after_av.profile.avatar_config.skin, "medium");
     }
 }

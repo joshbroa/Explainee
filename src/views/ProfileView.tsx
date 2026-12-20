@@ -41,14 +41,20 @@ type CreatorTab =
 
 const PREMIUM_COSMETIC_PRICES: Record<string, number> = {
   'cosmetic:glasses:cobalt': 65,
+  'cosmetic:glasses:aviator': 80,
   'cosmetic:hat:headphones': 85,
   'cosmetic:hat:beret': 95,
+  'cosmetic:hat:gradCap': 135,
   'cosmetic:outfit:slateBlazer': 110,
   'cosmetic:outfit:indigoKnit': 90,
+  'cosmetic:outfit:varsity': 130,
   'cosmetic:deskPet:cat': 125,
   'cosmetic:deskPet:bot': 140,
+  'cosmetic:deskPet:fox': 150,
+  'cosmetic:hairColor:indigo': 70,
   'cosmetic:hairColor:teal': 75,
   'cosmetic:backdrop:glacierTeal': 75,
+  'cosmetic:backdrop:aurora': 95,
 };
 
 interface ProfileViewProps {
@@ -107,7 +113,7 @@ export function ProfileView({ profile, onBootstrapChange }: ProfileViewProps) {
     const lockedPrice = isLocked(slot, value);
     if (lockedPrice !== null) {
       if (profile.gems < lockedPrice) {
-        setNotice(`Need ${lockedPrice} Gems to unlock this cosmetic (${profile.gems} available).`);
+        setNotice(`Need ${lockedPrice} Gems to unlock (${profile.gems} available).`);
         window.setTimeout(() => setNotice(null), 2800);
         return;
       }
@@ -165,16 +171,16 @@ export function ProfileView({ profile, onBootstrapChange }: ProfileViewProps) {
     }
   };
 
-  const tabs: { id: CreatorTab; label: string }[] = [
-    { id: 'skin', label: 'Skin' },
-    { id: 'face', label: 'Face' },
-    { id: 'eyes', label: 'Eyes' },
-    { id: 'hair', label: 'Hair' },
-    { id: 'glasses', label: 'Glasses' },
-    { id: 'hat', label: 'Hats' },
-    { id: 'outfit', label: 'Outfits' },
-    { id: 'deskPet', label: 'Desk Pets' },
-    { id: 'backdrop', label: 'Backdrops' },
+  const tabs: { id: CreatorTab; label: string; count: number }[] = [
+    { id: 'skin', label: 'Skin', count: AVATAR_PALETTES.skin.length },
+    { id: 'face', label: 'Face', count: AVATAR_PALETTES.face.length },
+    { id: 'eyes', label: 'Eyes', count: AVATAR_PALETTES.eyes.length },
+    { id: 'hair', label: 'Hair', count: AVATAR_PALETTES.hairStyle.length },
+    { id: 'glasses', label: 'Glasses', count: AVATAR_PALETTES.glasses.length },
+    { id: 'hat', label: 'Hats', count: AVATAR_PALETTES.hat.length },
+    { id: 'outfit', label: 'Outfits', count: AVATAR_PALETTES.outfit.length },
+    { id: 'deskPet', label: 'Desk Pets', count: AVATAR_PALETTES.deskPet.length },
+    { id: 'backdrop', label: 'Backdrops', count: AVATAR_PALETTES.backdrop.length },
   ];
 
   const xpPct = Math.min(
@@ -190,7 +196,7 @@ export function ProfileView({ profile, onBootstrapChange }: ProfileViewProps) {
 
   return (
     <div className={`flex-1 min-h-0 w-full flex overflow-hidden ${NORDIC.workspaceWrap}`}>
-      {/* Left 52%: Live Layered 2D Vector Character Creator */}
+      {/* Left 52%: Live Layered 2D Vector Character Creator with Visual Previews */}
       <section className="w-[52%] h-full bg-white flex flex-col overflow-hidden">
         <header className="h-11 px-5 border-b border-[#E2E8F0] flex items-center justify-between shrink-0">
           <h2 className={NORDIC.paneHeadingClass}>Character Studio</h2>
@@ -208,15 +214,15 @@ export function ProfileView({ profile, onBootstrapChange }: ProfileViewProps) {
         </header>
 
         {/* Large Vector Preview */}
-        <div className="py-5 px-5 bg-[#F8FAFC] border-b border-[#E2E8F0] flex flex-col items-center justify-center shrink-0">
+        <div className="py-4 px-5 bg-[#F8FAFC] border-b border-[#E2E8F0] flex flex-col items-center justify-center shrink-0">
           <UserProfileAvatar
-            size={176}
+            size={168}
             config={avatarConfig}
             roundedClass="rounded-2xl"
             uidPrefix="studio"
             title={`${profile.displayName} Avatar Preview`}
           />
-          <span className="text-[11px] text-[#64748B] mt-2.5">
+          <span className="text-[11px] text-[#64748B] mt-2">
             Saved locally &amp; synced live to your top-right profile avatar
           </span>
         </div>
@@ -242,76 +248,108 @@ export function ProfileView({ profile, onBootstrapChange }: ProfileViewProps) {
           ))}
         </div>
 
-        {/* Active Customisation Controls */}
+        {/* Active Customisation Controls — Live Visual Previews on Every Option! */}
         <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
           {activeTab === 'skin' && (
-            <div className="grid grid-cols-5 gap-2.5">
-              {AVATAR_PALETTES.skin.map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => void handleSelectOption('skin', s.id)}
-                  className={`p-2 rounded-lg border flex flex-col items-center gap-1.5 cursor-pointer ${
-                    avatarConfig.skin === s.id
-                      ? 'border-[#2563EB] bg-[#EFF6FF]/60'
-                      : 'border-[#E2E8F0] hover:bg-[#F8FAFC]'
-                  }`}
-                >
-                  <span
-                    className="w-7 h-7 rounded-full border border-black/10"
-                    style={{ backgroundColor: s.top }}
-                  />
-                  <span className="text-[11px] text-[#334155]">{s.label}</span>
-                </button>
-              ))}
+            <div className="grid grid-cols-4 gap-2.5">
+              {AVATAR_PALETTES.skin.map((s) => {
+                const active = avatarConfig.skin === s.id;
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => void handleSelectOption('skin', s.id)}
+                    className={`p-2.5 rounded-lg border flex flex-col items-center gap-2 transition-colors cursor-pointer ${
+                      active
+                        ? 'border-[#2563EB] bg-[#EFF6FF]/60 text-[#2563EB] font-semibold'
+                        : 'border-[#E2E8F0] text-[#334155] hover:bg-[#F8FAFC]'
+                    }`}
+                  >
+                    <UserProfileAvatar
+                      size={48}
+                      config={{ ...avatarConfig, skin: s.id }}
+                      roundedClass="rounded-xl"
+                      uidPrefix={`p-skin-${s.id}`}
+                    />
+                    <span className="text-[11px] truncate max-w-full">{s.label}</span>
+                  </button>
+                );
+              })}
             </div>
           )}
 
           {activeTab === 'hair' && (
             <div className="space-y-4">
               <div>
-                <div className="text-[11px] font-semibold text-[#475569] mb-2">Style</div>
-                <div className="grid grid-cols-3 gap-2">
-                  {AVATAR_PALETTES.hairStyle.map((h) => (
-                    <button
-                      key={h.id}
-                      type="button"
-                      onClick={() => void handleSelectOption('hairStyle', h.id)}
-                      className={`h-9 px-3 rounded-md border text-[12px] font-medium cursor-pointer ${
-                        avatarConfig.hairStyle === h.id
-                          ? 'border-[#2563EB] bg-[#EFF6FF] text-[#2563EB]'
-                          : 'border-[#E2E8F0] text-[#334155] hover:bg-[#F8FAFC]'
-                      }`}
-                    >
-                      {h.label}
-                    </button>
-                  ))}
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-[11px] font-semibold text-[#475569]">
+                    Hair Style ({AVATAR_PALETTES.hairStyle.length})
+                  </span>
+                  {avatarConfig.hat !== 'none' && (
+                    <span className="text-[10px] text-[#64748B]">
+                      Previews shown without hat for clarity
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-5 gap-2">
+                  {AVATAR_PALETTES.hairStyle.map((h) => {
+                    const active = avatarConfig.hairStyle === h.id;
+                    return (
+                      <button
+                        key={h.id}
+                        type="button"
+                        onClick={() => void handleSelectOption('hairStyle', h.id)}
+                        className={`p-2 rounded-lg border flex flex-col items-center gap-1.5 transition-colors cursor-pointer ${
+                          active
+                            ? 'border-[#2563EB] bg-[#EFF6FF]/70 text-[#2563EB] font-semibold'
+                            : 'border-[#E2E8F0] text-[#334155] hover:bg-[#F8FAFC]'
+                        }`}
+                      >
+                        <UserProfileAvatar
+                          size={50}
+                          config={{ ...avatarConfig, hat: 'none', hairStyle: h.id }}
+                          roundedClass="rounded-xl"
+                          uidPrefix={`p-hs-${h.id}`}
+                        />
+                        <span className="text-[10px] leading-tight text-center truncate w-full">
+                          {h.label}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
               <div>
-                <div className="text-[11px] font-semibold text-[#475569] mb-2">Colour</div>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="text-[11px] font-semibold text-[#475569] mb-2">
+                  Hair Colour ({AVATAR_PALETTES.hairColor.length})
+                </div>
+                <div className="grid grid-cols-3 gap-2">
                   {AVATAR_PALETTES.hairColor.map((hc) => {
+                    const active = avatarConfig.hairColor === hc.id;
                     const price = isLocked('hairColor', hc.id);
                     return (
                       <button
                         key={hc.id}
                         type="button"
                         onClick={() => void handleSelectOption('hairColor', hc.id)}
-                        className={`px-2.5 py-1.5 rounded-md border flex items-center gap-2 text-[11px] cursor-pointer ${
-                          avatarConfig.hairColor === hc.id
+                        className={`px-2.5 py-2 rounded-lg border flex items-center justify-between gap-2 text-[11px] cursor-pointer ${
+                          active
                             ? 'border-[#2563EB] bg-[#EFF6FF] text-[#2563EB] font-semibold'
                             : 'border-[#E2E8F0] text-[#334155] hover:bg-[#F8FAFC]'
                         }`}
                       >
-                        <span
-                          className="w-4 h-4 rounded-full"
-                          style={{ backgroundColor: hc.main }}
-                        />
-                        <span>{hc.label}</span>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className="w-5 h-5 rounded-full shrink-0 border border-black/10"
+                            style={{
+                              background: `linear-gradient(135deg, ${hc.hi} 0%, ${hc.main} 60%, ${hc.dark} 100%)`,
+                            }}
+                          />
+                          <span className="truncate">{hc.label}</span>
+                        </div>
                         {price !== null && (
-                          <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#0284C7] font-mono-tabular">
+                          <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#0284C7] font-mono-tabular shrink-0">
                             <Lock className="w-2.5 h-2.5" />
                             {price}
                           </span>
@@ -327,44 +365,53 @@ export function ProfileView({ profile, onBootstrapChange }: ProfileViewProps) {
           {(['face', 'eyes', 'glasses', 'hat', 'outfit', 'deskPet', 'backdrop'] as const).includes(
             activeTab as 'face',
           ) && (
-            <div className="grid grid-cols-3 gap-2.5">
-              {AVATAR_PALETTES[activeTab as 'face' | 'eyes' | 'glasses' | 'hat' | 'outfit' | 'deskPet' | 'backdrop'].map(
-                (opt) => {
-                  const slot = activeTab as keyof AvatarConfig;
-                  const active = avatarConfig[slot] === opt.id;
-                  const price = isLocked(slot, opt.id);
-                  const swatch =
-                    'hex' in opt ? opt.hex : 'top' in opt ? opt.top : 'c1' in opt ? opt.c1 : null;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => void handleSelectOption(slot, opt.id)}
-                      className={`p-2.5 rounded-lg border flex items-center justify-between gap-2 text-left text-[12px] font-medium cursor-pointer ${
-                        active
-                          ? 'border-[#2563EB] bg-[#EFF6FF] text-[#2563EB]'
-                          : 'border-[#E2E8F0] text-[#334155] hover:bg-[#F8FAFC]'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        {swatch && (
-                          <span
-                            className="w-4 h-4 rounded-full shrink-0 border border-black/10"
-                            style={{ backgroundColor: swatch }}
-                          />
-                        )}
-                        <span className="truncate">{opt.label}</span>
-                      </div>
-                      {price !== null && (
-                        <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#0284C7] font-mono-tabular shrink-0">
-                          <Gem className="w-2.5 h-2.5" />
-                          {price}
-                        </span>
-                      )}
-                    </button>
-                  );
-                },
-              )}
+            <div className="grid grid-cols-4 gap-2.5">
+              {AVATAR_PALETTES[
+                activeTab as
+                  | 'face'
+                  | 'eyes'
+                  | 'glasses'
+                  | 'hat'
+                  | 'outfit'
+                  | 'deskPet'
+                  | 'backdrop'
+              ].map((opt) => {
+                const slot = activeTab as keyof AvatarConfig;
+                const active = avatarConfig[slot] === opt.id;
+                const price = isLocked(slot, opt.id);
+                const previewCfg: AvatarConfig = {
+                  ...avatarConfig,
+                  [slot]: opt.id,
+                };
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => void handleSelectOption(slot, opt.id)}
+                    className={`relative p-2 rounded-lg border flex flex-col items-center gap-1.5 transition-colors cursor-pointer ${
+                      active
+                        ? 'border-[#2563EB] bg-[#EFF6FF]/70 text-[#2563EB] font-semibold'
+                        : 'border-[#E2E8F0] text-[#334155] hover:bg-[#F8FAFC]'
+                    }`}
+                  >
+                    <UserProfileAvatar
+                      size={52}
+                      config={previewCfg}
+                      roundedClass="rounded-xl"
+                      uidPrefix={`p-${slot}-${opt.id}`}
+                    />
+                    <span className="text-[11px] leading-tight text-center truncate w-full">
+                      {opt.label}
+                    </span>
+                    {price !== null && (
+                      <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#0284C7] font-mono-tabular">
+                        <Gem className="w-2.5 h-2.5" />
+                        {price}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
@@ -481,12 +528,15 @@ export function ProfileView({ profile, onBootstrapChange }: ProfileViewProps) {
             </span>
           </div>
           <div className="grid grid-cols-14 gap-1">
-            {(stats?.calendarDays ?? Array.from({ length: 70 }, (_, idx) => ({
-              date: `day-${idx}`,
-              level: 0,
-              frozen: false,
-              sessions: 0,
-            }))).map((day) => (
+            {(
+              stats?.calendarDays ??
+              Array.from({ length: 70 }, (_, idx) => ({
+                date: `day-${idx}`,
+                level: 0,
+                frozen: false,
+                sessions: 0,
+              }))
+            ).map((day) => (
               <div
                 key={day.date}
                 title={

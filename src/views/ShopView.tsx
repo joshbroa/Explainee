@@ -9,11 +9,18 @@ import {
 } from 'lucide-react';
 import { sfx } from '../audio/sfx';
 import { AgentPortrait } from '../components/agents/AgentPortrait';
+import { UserProfileAvatar } from '../components/avatar/UserProfileAvatar';
 import { ChestVaultPane } from '../components/gamification/ChestVaultPane';
-import { equipAgent, getGamificationState, purchaseShopItem } from '../lib/tauri';
+import {
+  equipAgent,
+  getGamificationState,
+  purchaseShopItem,
+  updateAvatarConfig,
+} from '../lib/tauri';
 import { NORDIC } from '../theme/nordic';
 import {
   AppSettings,
+  AvatarConfig,
   BootstrapState,
   GamificationStateDto,
   ShopItemDto,
@@ -402,7 +409,7 @@ export function ShopView({
             </section>
           )}
 
-          {/* Unlockable 2D Vector Avatar Cosmetics */}
+          {/* Unlockable 2D Vector Avatar Cosmetics (with live character try-on previews!) */}
           {(tab === 'all' || tab === 'cosmetics') && (
             <section className="space-y-3">
               <h3 className={NORDIC.paneHeadingClass}>2D Vector Avatar Cosmetics</h3>
@@ -410,41 +417,88 @@ export function ShopView({
                 {cosmetics.map((cos) => {
                   const owned = unlockedSet.has(cos.id);
                   const canAfford = profile.gems >= cos.priceGems;
+                  const slot = cos.cosmeticSlot as keyof AvatarConfig | null;
+                  const val = cos.cosmeticValue;
+                  const isEquipped =
+                    Boolean(slot && val && profile.avatarConfig[slot] === val);
+                  const previewConfig: AvatarConfig = slot && val
+                    ? {
+                        ...profile.avatarConfig,
+                        ...(slot === 'hairColor' ? { hat: 'none' } : {}),
+                        [slot]: val,
+                      }
+                    : profile.avatarConfig;
+
+                  const handleEquipCosmetic = async () => {
+                    if (!slot || !val) return;
+                    setBusyId(cos.id);
+                    try {
+                      const updated = await updateAvatarConfig({
+                        ...profile.avatarConfig,
+                        [slot]: val,
+                      });
+                      sfx.play('ui_click');
+                      onBootstrapChange(updated);
+                      showToast('ok', `Equipped ${cos.name}`);
+                    } catch (err) {
+                      showToast('err', err instanceof Error ? err.message : String(err));
+                    } finally {
+                      setBusyId(null);
+                    }
+                  };
+
                   return (
                     <div
                       key={cos.id}
                       className={`p-3.5 rounded-lg border flex flex-col justify-between gap-3 ${
-                        owned ? 'border-[#CBD5E1] bg-[#F8FAFC]' : 'border-[#E2E8F0] bg-white'
+                        isEquipped
+                          ? 'border-[#2563EB] bg-[#EFF6FF]/40'
+                          : owned
+                            ? 'border-[#CBD5E1] bg-[#F8FAFC]'
+                            : 'border-[#E2E8F0] bg-white'
                       }`}
                     >
-                      <div className="space-y-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[13px] font-semibold text-[#0F172A]">
+                      <div className="flex items-start gap-3">
+                        <UserProfileAvatar
+                          size={56}
+                          config={previewConfig}
+                          roundedClass="rounded-xl"
+                          uidPrefix={`shop-${cos.id.replace(/[^a-zA-Z0-9]/g, '')}`}
+                          title={`Preview: ${cos.name}`}
+                        />
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="text-[13px] font-semibold text-[#0F172A] truncate">
                             {cos.name}
-                          </span>
-                          <span className="text-[10px] font-medium text-[#64748B]">
+                          </div>
+                          <div className="text-[11px] font-medium text-[#2563EB]">
                             {cos.subtitle}
-                          </span>
+                          </div>
+                          <p className="text-[11px] text-[#64748B] leading-snug pt-0.5">
+                            {cos.description}
+                          </p>
                         </div>
-                        <p className="text-[11px] text-[#64748B] leading-snug">
-                          {cos.description}
-                        </p>
                       </div>
                       <button
                         type="button"
-                        disabled={owned || !canAfford || busyId === cos.id}
-                        onClick={() => void handleBuy(cos)}
-                        className={`h-7 w-full rounded-md text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer ${
-                          owned
-                            ? 'bg-[#DCFCE7] text-[#166534] cursor-default'
-                            : 'bg-white hover:bg-[#EFF6FF] border border-[#CBD5E1] text-[#0F172A] disabled:opacity-45'
+                        disabled={(!owned && !canAfford) || busyId === cos.id || isEquipped}
+                        onClick={() =>
+                          owned ? void handleEquipCosmetic() : void handleBuy(cos)
+                        }
+                        className={`h-7 w-full rounded-md text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                          isEquipped
+                            ? 'bg-[#2563EB] text-white cursor-default'
+                            : owned
+                              ? 'bg-[#F8FAFC] hover:bg-[#F1F5F9] border border-[#CBD5E1] text-[#0F172A]'
+                              : 'bg-white hover:bg-[#EFF6FF] border border-[#CBD5E1] text-[#0F172A] disabled:opacity-45'
                         }`}
                       >
-                        {owned ? (
+                        {isEquipped ? (
                           <>
                             <Check className="w-3.5 h-3.5" />
-                            <span>Unlocked in Character Studio</span>
+                            <span>Equipped</span>
                           </>
+                        ) : owned ? (
+                          <span>Equip Cosmetic</span>
                         ) : (
                           <>
                             <Gem className="w-3 h-3 text-[#0284C7]" />
