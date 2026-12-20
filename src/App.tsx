@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Clock } from 'lucide-react';
+import { MotionConfig } from 'motion/react';
 import { sfx } from './audio/sfx';
 import { stopSpeaking } from './audio/voice';
 import { AppShell } from './components/shell/AppShell';
+import { KeyboardShortcutsModal } from './components/shell/KeyboardShortcutsModal';
 import {
   advanceLessonStep,
   getBootstrapState,
@@ -48,6 +50,7 @@ export default function App() {
   const [activeCourseTitle, setActiveCourseTitle] = useState<string | null>(null);
   const [activeSession, setActiveSession] = useState<LessonSessionView | null>(null);
   const [shopInitialTab, setShopInitialTab] = useState<'all' | 'chests'>('all');
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   const refreshBootstrap = useCallback(async () => {
     try {
@@ -79,11 +82,68 @@ export default function App() {
       updated.settings.animationIntensity;
   };
 
-  const handleSelectSection = (section: NavSectionId) => {
-    if (section !== activeSection) stopSpeaking();
-    if (section === 'shop') setShopInitialTab('all');
-    setActiveSection(section);
-  };
+  const handleSelectSection = useCallback(
+    (section: NavSectionId) => {
+      if (section !== activeSection) stopSpeaking();
+      if (section === 'shop') setShopInitialTab('all');
+      setActiveSection(section);
+    },
+    [activeSection],
+  );
+
+  // Global desktop keyboard shortcuts (pause automatically while typing inside text inputs)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        Boolean(target?.isContentEditable);
+
+      const mod = e.ctrlKey || e.metaKey;
+
+      if (mod && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        sfx.play('ui_click');
+        setNavExpanded((prev) => !prev);
+        return;
+      }
+
+      if (mod && e.key === ',') {
+        e.preventDefault();
+        sfx.play('nav_switch');
+        handleSelectSection('settings');
+        return;
+      }
+
+      if ((mod && e.key === '/') || (!isTyping && !mod && !e.altKey && e.key === '?')) {
+        e.preventDefault();
+        sfx.play('ui_click');
+        setShortcutsOpen((prev) => !prev);
+        return;
+      }
+
+      if (e.altKey && !mod && !isTyping) {
+        const map: Record<string, NavSectionId> = {
+          '1': 'home',
+          '2': 'courses',
+          '3': 'consolidation',
+          '4': 'shop',
+          '5': 'profile',
+        };
+        const dest = map[e.key];
+        if (dest) {
+          e.preventDefault();
+          sfx.play('nav_switch');
+          handleSelectSection(dest);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleSelectSection]);
 
   const handleOpenCourse = (courseId: string | null) => {
     stopSpeaking();
@@ -208,17 +268,26 @@ export default function App() {
       </>
     ) : undefined;
 
+  const motionPolicy =
+    bootstrap.settings.animationIntensity === 'minimal'
+      ? 'always'
+      : bootstrap.settings.animationIntensity === 'reduced'
+        ? 'user'
+        : 'never';
+
   return (
-    <AppShell
-      activeSection={activeSection}
-      navExpanded={navExpanded}
-      crumbParent={crumbParent}
-      crumbCurrent={crumbCurrent}
-      headerCenter={lessonHeaderTrack}
-      profile={bootstrap.profile}
-      onToggleNav={() => setNavExpanded((prev) => !prev)}
-      onSelectSection={handleSelectSection}
-    >
+    <MotionConfig reducedMotion={motionPolicy}>
+      <AppShell
+        activeSection={activeSection}
+        navExpanded={navExpanded}
+        crumbParent={crumbParent}
+        crumbCurrent={crumbCurrent}
+        headerCenter={lessonHeaderTrack}
+        profile={bootstrap.profile}
+        onToggleNav={() => setNavExpanded((prev) => !prev)}
+        onSelectSection={handleSelectSection}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+      >
       {activeSection === 'home' && (
         <HomeView
           bootstrap={bootstrap}
@@ -291,13 +360,18 @@ export default function App() {
         />
       )}
 
-      {activeSection === 'settings' && (
-        <SettingsHubView
-          bootstrap={bootstrap}
-          onBootstrapChange={setBootstrap}
-          onUpdatePreferences={handleUpdatePreferences}
-        />
-      )}
-    </AppShell>
+        {activeSection === 'settings' && (
+          <SettingsHubView
+            bootstrap={bootstrap}
+            onBootstrapChange={setBootstrap}
+            onUpdatePreferences={handleUpdatePreferences}
+          />
+        )}
+      </AppShell>
+      <KeyboardShortcutsModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+      />
+    </MotionConfig>
   );
 }

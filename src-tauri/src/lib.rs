@@ -3,6 +3,8 @@ mod archive;
 mod commands;
 mod consolidation;
 mod db;
+#[cfg(test)]
+mod e2e_tests;
 mod error;
 mod gamification;
 mod ingestion;

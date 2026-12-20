@@ -17,6 +17,17 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
+  /* Accessible high-contrast Nordic Cobalt keyboard focus ring (hidden on mouse click) */
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 2px;
+  }
+
   /* Native desktop crisp scrollbars inside pane scroll regions */
   ::-webkit-scrollbar {
     width: 7px;
@@ -43,9 +54,30 @@
 }
 
 /* Global reduced / minimal motion classes driven by user Animation Intensity setting */
+[data-animation-intensity='reduced'] *,
+[data-animation-intensity='reduced'] *::before,
+[data-animation-intensity='reduced'] *::after {
+  transition-duration: 100ms !important;
+  animation-duration: 180ms !important;
+}
+
 [data-animation-intensity='minimal'] *,
 [data-animation-intensity='minimal'] *::before,
 [data-animation-intensity='minimal'] *::after {
   transition-duration: 0.01ms !important;
   animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  scroll-behavior: auto !important;
+}
+
+/* Respect OS-level reduced motion unless user explicitly opted into Full */
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-animation-intensity='full']) *,
+  :root:not([data-animation-intensity='full']) *::before,
+  :root:not([data-animation-intensity='full']) *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
 }

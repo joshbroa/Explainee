@@ -1,6 +1,7 @@
 import {
   BookOpen,
   Home,
+  Keyboard,
   Layers,
   Menu,
   Settings,
@@ -16,6 +17,7 @@ interface NavRailProps {
   expanded: boolean;
   onToggleExpand: () => void;
   onSelectSection: (section: NavSectionId) => void;
+  onOpenShortcuts?: () => void;
 }
 
 const PRIMARY_NAV_ITEMS: Array<{
@@ -35,6 +37,7 @@ export function NavRail({
   expanded,
   onToggleExpand,
   onSelectSection,
+  onOpenShortcuts,
 }: NavRailProps) {
   const handleSelect = (id: NavSectionId) => {
     if (id !== activeSection) {
@@ -109,8 +112,31 @@ export function NavRail({
         })}
       </div>
 
-      {/* Bottom-anchored Settings (clear divider + higher contrast for instant discovery) */}
-      <div className="pt-2 border-t border-[#E2E8F0]">
+      {/* Bottom-anchored Shortcuts & Settings */}
+      <div className="pt-2 border-t border-[#E2E8F0] flex flex-col gap-1">
+        {onOpenShortcuts && (
+          <button
+            type="button"
+            onClick={() => {
+              sfx.play('ui_click');
+              onOpenShortcuts();
+            }}
+            className={`h-8 w-full flex items-center overflow-hidden transition-colors cursor-pointer ${NORDIC.navItemRadius} text-[#64748B] hover:bg-[#E8EEF5] hover:text-[#0F172A]`}
+            title="Keyboard Shortcuts (?)"
+            aria-label="Keyboard Shortcuts"
+          >
+            <span className="w-10 h-8 shrink-0 inline-flex items-center justify-center">
+              <Keyboard className="w-4 h-4" />
+            </span>
+            <span
+              className={`text-[12px] font-medium whitespace-nowrap pr-2 transition-opacity duration-150 ${
+                expanded ? 'opacity-100' : 'opacity-0 pointer-events-none'
+              }`}
+            >
+              Shortcuts
+            </span>
+          </button>
+        )}
         <button
           type="button"
           onClick={() => handleSelect('settings')}
@@ -119,7 +145,7 @@ export function NavRail({
               ? NORDIC.navActive
               : 'text-[#334155] hover:bg-[#E8EEF5] hover:text-[#0F172A]'
           }`}
-          title="Settings & Preferences"
+          title="Settings & Preferences (Ctrl+,)"
           aria-label="Settings & Preferences"
           aria-current={activeSection === 'settings' ? 'page' : undefined}
         >
