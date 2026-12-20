@@ -1,6 +1,6 @@
 [package]
 name = "explainee"
-version = "0.1.0"
+version = "0.4.2"
 description = "Open-source, local-first desktop learning studio built around the Feynman Technique"
 authors = ["Explainee Contributors"]
 edition = "2021"

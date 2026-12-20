@@ -9,11 +9,11 @@ import {
   Layers,
   Plus,
   Shield,
-  SlidersHorizontal,
   Volume2,
   Zap,
 } from 'lucide-react';
 import { sfx } from '../audio/sfx';
+import { ChessRatingGlyph } from '../components/teaching/ChessRatingGlyph';
 import { listCourses } from '../lib/tauri';
 import { CHESS_RATING_ORDER, CHESS_RATINGS, NORDIC } from '../theme/nordic';
 import { BootstrapState, CourseSummary, NavSectionId } from '../types/domain';
@@ -66,17 +66,6 @@ export function HomeView({ bootstrap, onNavigate, onOpenCourse }: HomeViewProps)
                   : `${counts.lessonsCount} lessons and ${counts.conceptsCount} concepts across ${courses.length} ${courses.length === 1 ? 'course' : 'courses'}.`}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                sfx.play('nav_switch');
-                onNavigate('settings');
-              }}
-              className={`h-8 px-3.5 inline-flex items-center gap-2 text-[12px] font-semibold shrink-0 cursor-pointer ${NORDIC.secondaryBtn}`}
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>Preferences</span>
-            </button>
           </div>
 
           <div className="grid grid-cols-12 gap-4 pt-1 border-t border-[#E2E8F0]">
@@ -348,7 +337,7 @@ export function HomeView({ bootstrap, onNavigate, onOpenCourse }: HomeViewProps)
                     style={{ backgroundColor: rating.hex }}
                     className="h-6 min-w-[26px] px-1.5 rounded-full text-white text-[11px] font-bold font-mono-tabular inline-flex items-center justify-center shrink-0"
                   >
-                    {rating.code}
+                    <ChessRatingGlyph ratingId={rating.id} size="sm" />
                   </span>
                 </button>
               );

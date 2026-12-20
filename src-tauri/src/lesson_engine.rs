@@ -39,7 +39,15 @@ pub struct QuestionItem {
     pub criteria: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+fn default_timer_stage() -> String {
+    "S1".into()
+}
+
+fn default_timer_seconds_left() -> Option<i64> {
+    Some(120)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConceptTeachProgress {
     pub question_index: usize,
@@ -48,6 +56,25 @@ pub struct ConceptTeachProgress {
     pub total_marks: i64,
     pub cleared_criteria_indices: Vec<usize>,
     pub mastered: bool,
+    #[serde(default = "default_timer_stage")]
+    pub timer_stage: String, // "S1" | "S2" | "S3" | "INF"
+    #[serde(default = "default_timer_seconds_left")]
+    pub timer_seconds_left: Option<i64>,
+}
+
+impl Default for ConceptTeachProgress {
+    fn default() -> Self {
+        Self {
+            question_index: 0,
+            first_attempt_done: false,
+            first_attempt_marks: 0,
+            total_marks: 1,
+            cleared_criteria_indices: vec![],
+            mastered: false,
+            timer_stage: default_timer_stage(),
+            timer_seconds_left: default_timer_seconds_left(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -74,6 +101,8 @@ pub struct RatingEvaluation {
     pub marks_awarded: i64,
     pub marks_total: i64,
     pub is_first_attempt: bool,
+    #[serde(default)]
+    pub is_post_mastery_followup: bool,
     pub concise: bool,
     pub rationale: String,
     pub criteria: Vec<RedactedCriterion>,
@@ -89,6 +118,8 @@ pub struct SessionMessageDto {
     pub sender_role: String, // "student" | "mentor" | "user" | "system"
     pub content: String,
     pub has_whiteboard: bool,
+    pub whiteboard_preview_data_url: Option<String>,
+    pub whiteboard_strokes_json: Option<String>,
     pub chess_rating: Option<String>,
     pub marks_awarded: Option<i64>,
     pub marks_total: Option<i64>,
@@ -109,6 +140,8 @@ pub struct ActiveTeachSnapshot {
     pub marks_total: i64,
     pub first_attempt_done: bool,
     pub mastered: bool,
+    pub timer_stage: String,
+    pub timer_seconds_left: Option<i64>,
     pub criteria: Vec<RedactedCriterion>,
 }
 
@@ -134,6 +167,7 @@ pub struct SubmitTeachingReplyInput {
     pub concept_id: String,
     pub user_text: String,
     pub whiteboard_png_base64: Option<String>,
+    pub whiteboard_strokes_json: Option<String>,
     pub timer_gems_available: i64,
 }
 
@@ -144,6 +178,16 @@ pub struct SendMentorMessageInput {
     pub concept_id: String,
     pub user_text: String,
     pub whiteboard_png_base64: Option<String>,
+    pub whiteboard_strokes_json: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncConceptTimerInput {
+    pub session_id: String,
+    pub concept_id: String,
+    pub timer_stage: String,
+    pub timer_seconds_left: Option<i64>,
 }
 
 // ============================================================================
@@ -251,9 +295,76 @@ pub fn build_redacted_criteria(
         .collect()
 }
 
+/// Frames dry imperative exam worksheet prompts into varied, organic peer-student questions.
+/// Already-conversational prompts (written naturally by the AI Lesson Builder or author) are returned untouched!
+fn frame_as_student_question(raw: &str, concept_id: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "Could we walk through how this concept works together? I want to make sure I actually understand the reasoning behind it.".into();
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    // If the prompt already reads like a real person talking or asking a natural question, leave it completely untouched!
+    let looks_conversational = trimmed.ends_with('?')
+        && (lower.contains(" i ")
+            || lower.starts_with("i ")
+            || lower.starts_with("i'm ")
+            || lower.starts_with("hey")
+            || lower.starts_with("hi ")
+            || lower.starts_with("wait")
+            || lower.starts_with("so ")
+            || lower.starts_with("can you")
+            || lower.starts_with("could you")
+            || lower.starts_with("would you")
+            || lower.starts_with("why ")
+            || lower.starts_with("how ")
+            || lower.starts_with("what ")
+            || lower.starts_with("if ")
+            || lower.contains("help me")
+            || lower.contains("walk me"));
+
+    if looks_conversational {
+        return trimmed.to_string();
+    }
+
+    // Deterministic variety hash based on concept_id + prompt so every question in a lesson has a distinct opening
+    let hash: usize = concept_id
+        .bytes()
+        .chain(trimmed.bytes())
+        .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
+
+    let variants = [
+        format!("Hey, I've been trying to work through this one and keep second-guessing myself: {trimmed} How would you tackle it?"),
+        format!("Could you talk me through how to approach this? {trimmed} I'm not totally sure which step comes first."),
+        format!("I came across this question while revising and my attempt felt shaky: {trimmed} Mind showing me the cleanest way to reason through it?"),
+        format!("Wait — looking at this scenario: {trimmed} Where should I start so I don't miss any key physics?"),
+        format!("Quick sanity check on this one before I move on: {trimmed} Can you break down your reasoning for me?"),
+        format!("This part tripped me up earlier: {trimmed} Could you explain how the pieces fit together here?"),
+    ];
+
+    variants[hash % variants.len()].clone()
+}
+
+fn normalize_rating_id(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "brilliant" => Some("brilliant"),
+        "great" => Some("great"),
+        "best" => Some("best"),
+        "excellent" => Some("excellent"),
+        "good" => Some("good"),
+        "book" => Some("book"),
+        "inaccuracy" => Some("inaccuracy"),
+        "mistake" => Some("mistake"),
+        "miss" => Some("miss"),
+        "blunder" => Some("blunder"),
+        _ => None,
+    }
+}
+
 /// Official 10 Chess.com Game Review classifications mapped to Feynman marking & conciseness.
 /// Time taken NEVER affects rating or marks.
 /// Brilliant (!!) strictly requires full marks AND concise clarity.
+/// Hard fairness guardrail: answers that earned real marks (> 0) are NEVER labelled Blunder (??).
 pub fn compute_chess_rating(
     marks_awarded: i64,
     marks_total: i64,
@@ -263,15 +374,19 @@ pub fn compute_chess_rating(
     word_count: usize,
     misconception_detected: bool,
 ) -> &'static str {
+    let total = marks_total.max(1);
+    let ratio = (marks_awarded as f64) / (total as f64);
+
     if misconception_detected {
+        if is_first_attempt && marks_awarded > 0 {
+            // Partial credit + misconception on remaining part -> Mistake (?) or Inaccuracy (?!), NEVER Blunder (??)
+            return if ratio >= 0.5 { "mistake" } else { "mistake" };
+        }
         return "blunder";
     }
     if word_count <= 2 && newly_cleared_count == 0 {
         return "miss";
     }
-
-    let total = marks_total.max(1);
-    let ratio = (marks_awarded as f64) / (total as f64);
 
     if is_first_attempt {
         if marks_awarded >= total {
@@ -303,6 +418,84 @@ pub fn compute_chess_rating(
             "inaccuracy"
         }
     }
+}
+
+/// Calibrates an LLM-suggested Chess rating with deterministic fairness guardrails so
+/// partial-credit answers never receive an unfair Blunder (??) and full-mark concise answers
+/// earn Brilliant (!!).
+fn calibrate_chess_rating(
+    llm_suggested: Option<&str>,
+    marks_awarded: i64,
+    marks_total: i64,
+    newly_cleared_count: usize,
+    is_first_attempt: bool,
+    was_already_mastered: bool,
+    concise: bool,
+    word_count: usize,
+    misconception_detected: bool,
+) -> &'static str {
+    let fallback = compute_chess_rating(
+        marks_awarded,
+        marks_total,
+        newly_cleared_count,
+        is_first_attempt,
+        concise,
+        word_count,
+        misconception_detected,
+    );
+
+    let Some(suggested) = llm_suggested.and_then(normalize_rating_id) else {
+        return fallback;
+    };
+
+    let total = marks_total.max(1);
+    let ratio = (marks_awarded as f64) / (total as f64);
+
+    if was_already_mastered {
+        // Post-mastery conversational chat: trust fair LLM calibration, reserving blunder strictly for gross errors
+        return if suggested == "blunder" && !misconception_detected {
+            "inaccuracy"
+        } else {
+            suggested
+        };
+    }
+
+    if is_first_attempt {
+        if marks_awarded >= total {
+            // Full marks -> must be Brilliant / Great / Best
+            return match suggested {
+                "brilliant" if concise => "brilliant",
+                "great" => "great",
+                "best" | "excellent" => "best",
+                _ => if concise { "brilliant" } else { "best" },
+            };
+        }
+        // Incomplete answer can NEVER be Brilliant / Great / Best
+        let capped = match suggested {
+            "brilliant" | "great" | "best" => {
+                if ratio >= 0.75 {
+                    "excellent"
+                } else if ratio >= 0.5 {
+                    "good"
+                } else {
+                    "inaccuracy"
+                }
+            }
+            // Earned real marks (> 0) -> NEVER Blunder (??)!
+            "blunder" if marks_awarded > 0 => "mistake",
+            other => other,
+        };
+        return capped;
+    }
+
+    // Pre-mastery follow-up turn
+    if newly_cleared_count > 0 && matches!(suggested, "blunder" | "miss") {
+        return if newly_cleared_count >= 2 { "great" } else { "good" };
+    }
+    if suggested == "blunder" && !misconception_detected {
+        return "mistake";
+    }
+    suggested
 }
 
 fn save_whiteboard_snapshot(
@@ -348,6 +541,8 @@ fn ensure_teach_step_initialized(
             total_marks,
             cleared_criteria_indices: vec![],
             mastered: false,
+            timer_stage: default_timer_stage(),
+            timer_seconds_left: default_timer_seconds_left(),
         });
 
     let existing_student_msgs = db.count_session_messages_for_concept(session_id, &concept.id, "student")?;
@@ -356,12 +551,14 @@ fn ensure_teach_step_initialized(
             "marksLabel": format!("{total_marks} marks"),
             "sourceLabel": q.source_label,
         });
+        let framed_prompt = frame_as_student_question(&q.prompt, &concept.id);
         db.insert_session_message(
             session_id,
             Some(&concept.id),
             "student",
             "student",
-            &q.prompt,
+            &framed_prompt,
+            None,
             None,
             None,
             None,
@@ -383,6 +580,7 @@ fn ensure_teach_step_initialized(
             "mentor",
             "mentor",
             &opening_mentor,
+            None,
             None,
             None,
             None,
@@ -647,9 +845,12 @@ pub async fn submit_teaching_reply(
             total_marks,
             cleared_criteria_indices: vec![],
             mastered: false,
+            timer_stage: default_timer_stage(),
+            timer_seconds_left: default_timer_seconds_left(),
         });
 
     let is_first_attempt = !progress.first_attempt_done;
+    let was_already_mastered = progress.mastered;
     let already_cleared: HashSet<usize> = progress.cleared_criteria_indices.iter().copied().collect();
 
     // Optional automatic whiteboard snapshot
@@ -663,6 +864,11 @@ pub async fn submit_teaching_reply(
             image_paths.push(full);
         }
     }
+    let whiteboard_strokes_json = if whiteboard_rel.is_some() {
+        input.whiteboard_strokes_json.clone()
+    } else {
+        None
+    };
 
     // Evaluate with configured active LLM provider (never silently hide real provider failures!)
     let bootstrap = db.get_bootstrap_state()?;
@@ -689,7 +895,7 @@ pub async fn submit_teaching_reply(
         .collect::<Vec<_>>()
         .join("\n");
 
-    let (newly_cleared, concise, misconception, rationale, student_reply) =
+    let (newly_cleared, concise, misconception, llm_suggested_rating, rationale, mut student_reply) =
         if provider_id == "mock_demo" {
             let (idxs, concise_val, misc, rat, mut reply) =
                 heuristic_evaluate(trimmed, &q.criteria, &already_cleared, whiteboard_rel.is_some());
@@ -700,7 +906,7 @@ pub async fn submit_teaching_reply(
             {
                 reply = "I can see you attached a whiteboard sketch! In Offline Demo mode I can't run multimodal vision on drawings — switch to Claude Code CLI, Codex, or a vision-enabled BYOK/Local provider in Settings so I can read your diagram directly, or describe what you drew here.".into();
             }
-            (idxs, concise_val, misc, rat, reply)
+            (idxs, concise_val, misc, None::<String>, rat, reply)
         } else {
             let provider = resolve_provider(&provider_id, &cfg);
             let eval_schema = json!({
@@ -709,10 +915,14 @@ pub async fn submit_teaching_reply(
                     "newlyClearedIndices": { "type": "array", "items": { "type": "integer" } },
                     "concise": { "type": "boolean" },
                     "misconception": { "type": "boolean" },
+                    "suggestedRating": {
+                        "type": "string",
+                        "enum": ["brilliant", "great", "best", "excellent", "good", "book", "inaccuracy", "mistake", "miss", "blunder"]
+                    },
                     "rationale": { "type": "string" },
                     "studentFollowUp": { "type": "string" }
                 },
-                "required": ["newlyClearedIndices", "concise", "misconception", "rationale", "studentFollowUp"]
+                "required": ["newlyClearedIndices", "concise", "misconception", "suggestedRating", "rationale", "studentFollowUp"]
             });
 
             let criteria_list = q
@@ -731,20 +941,37 @@ pub async fn submit_teaching_reply(
                 .join("\n");
 
             let sys = format!(
-                "You are Explainee's dual-agent evaluator (Teaching Mentor grader + curious Student responder). \
+                "You are Explainee's dual-agent evaluator (fair, thoughtful Teaching Mentor grader + curious peer Student responder). \
 Engage directly, naturally, and conversationally with what the learner actually wrote AND drew on the whiteboard! \
-If a whiteboard image file is attached, ALWAYS inspect it first and directly describe or respond to what the learner drew. \
-Grade the learner's explanation (including any whiteboard content) strictly against the mark-scheme criteria below. \
-CRITICAL SPOILER RULE: In BOTH `rationale` and `studentFollowUp`, NEVER reveal or quote ANY uncleared mark-scheme criterion or exact answer formula! \
+If a whiteboard image file is attached, ALWAYS inspect it first via Read and credit every valid step/calculation/diagram shown on it. \
+\
+FAIR, NON-PEDANTIC RATING CALIBRATION (`suggestedRating`):\n\
+- `brilliant`: Full marks + crisp, clear, insightful explanation.\n\
+- `great` / `best`: Full marks, accurate and complete.\n\
+- `excellent`: Strong explanation earning most marks (75%+) with minor polish needed.\n\
+- `good`: Solid partial credit (50%+) OR a good conversational answer with only a small phrasing/terminology slip (e.g., saying 'height = -9.99 m' when clearly meaning signed displacement — DO NOT be pedantic!).\n\
+- `book`: Accurate standard textbook/formula recall.\n\
+- `inaccuracy`: Partial understanding with a noticeable gap or minor slip.\n\
+- `mistake`: Earned some marks or valid reasoning, but contains a significant conceptual error on another part (e.g. got 2/4 velocity marks right, confused momentum vs KE for elasticity).\n\
+- `miss`: Too brief/vague and missed key marks without showing a clear misconception.\n\
+- `blunder`: STRICTLY RESERVED for 0-mark completely wrong / nonsensical / fundamentally backwards answers with zero redeeming marks. NEVER rate a partial-credit answer or minor wording slip as `blunder`!\n\
+\
+END-OF-CONCEPT WRAP-UP RULE (CRITICAL):\n\
+- If ALL mark-scheme criteria are cleared after this turn (i.e. already_cleared union newlyClearedIndices covers every criterion), `studentFollowUp` MUST warmly thank the learner in 1-2 short sentences, say it completely clicks now, and let them know you're ready for the next step. DO NOT ask any new questions, bonus quizzes, or multi-part follow-ups!\n\
+- If criteria are STILL missing, ask ONLY ONE focused, friendly follow-up question (never pile on 2-3 separate questions in one message!).\n\
+- If `ALREADY_MASTERED` is true (optional post-mastery chat), respond warmly and concisely without interrogating the learner with new quiz questions, and grade only what they actually addressed.\n\
+\
+CRITICAL SPOILER RULE: In BOTH `rationale` and `studentFollowUp`, NEVER reveal or quote ANY uncleared mark-scheme criterion or exact answer formula!\n\
 Student persona context: {}\nMentor context: {}",
                 concept.student_prompt_context, concept.mentor_prompt_context
             );
 
             let prompt = format!(
-                "CONCEPT: {}\nQUESTION ({} marks): {}\nMARK SCHEME:\n{}\n\nRECENT CONVERSATION:\n{}\n\nLATEST LEARNER REPLY:\n{}\nWHITEBOARD_ATTACHED: {}",
+                "CONCEPT: {}\nQUESTION ({} marks): {}\nALREADY_MASTERED: {}\nMARK SCHEME:\n{}\n\nRECENT CONVERSATION:\n{}\n\nLATEST LEARNER REPLY:\n{}\nWHITEBOARD_ATTACHED: {}",
                 concept.title,
                 total_marks,
                 q.prompt,
+                was_already_mastered,
                 criteria_list,
                 recent_history,
                 trimmed,
@@ -778,6 +1005,9 @@ Student persona context: {}\nMentor context: {}",
                     .unwrap_or_default();
                 let concise = parsed["concise"].as_bool().unwrap_or(false);
                 let misconception = parsed["misconception"].as_bool().unwrap_or(false);
+                let suggested = parsed["suggestedRating"]
+                    .as_str()
+                    .map(|s| s.to_string());
                 let rationale = parsed["rationale"]
                     .as_str()
                     .unwrap_or("Evaluated against mark scheme.")
@@ -787,7 +1017,7 @@ Student persona context: {}\nMentor context: {}",
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or("Can you walk me through the next link in your reasoning?")
                     .to_string();
-                (idxs, concise, misconception, rationale, follow_up)
+                (idxs, concise, misconception, suggested, rationale, follow_up)
             } else {
                 // Provider returned plain conversational text instead of strict JSON — preserve its real reply!
                 let (idxs, concise_val, misc, rat, _) = heuristic_evaluate(
@@ -801,7 +1031,7 @@ Student persona context: {}\nMentor context: {}",
                 } else {
                     resp.text.trim().to_string()
                 };
-                (idxs, concise_val, misc, rat, real_reply)
+                (idxs, concise_val, misc, None, rat, real_reply)
             }
         };
 
@@ -824,16 +1054,27 @@ Student persona context: {}\nMentor context: {}",
         progress.first_attempt_marks
     };
 
+    let just_mastered = !was_already_mastered && cleared_set.len() >= q.criteria.len();
     if cleared_set.len() >= q.criteria.len() {
         progress.mastered = true;
     }
 
+    // Prevent endless questioning on the turn a concept becomes mastered
+    if just_mastered && student_reply.contains('?') {
+        student_reply = format!(
+            "Oh, that completely clicks now! Thanks for walking me through '{}' — I'm ready for the next step whenever you are.",
+            concept.title
+        );
+    }
+
     let word_count = trimmed.split_whitespace().count();
-    let rating_id = compute_chess_rating(
+    let rating_id = calibrate_chess_rating(
+        llm_suggested_rating.as_deref(),
         marks_awarded_this_question,
         total_marks,
         newly_cleared.len(),
         is_first_attempt,
+        was_already_mastered,
         concise,
         word_count,
         misconception,
@@ -842,7 +1083,7 @@ Student persona context: {}\nMentor context: {}",
     // Build STRICTLY SPOILER-REDACTED criteria list for the evaluation popover
     let redacted_criteria = build_redacted_criteria(&q.criteria, &cleared_set);
 
-    let full_rationale = if !is_first_attempt && progress.first_attempt_marks < total_marks {
+    let full_rationale = if !is_first_attempt && !was_already_mastered && progress.first_attempt_marks < total_marks {
         format!(
             "{} (Marks stay locked at {}/{} from your first attempt; follow-ups unlock progression.)",
             rationale, progress.first_attempt_marks, total_marks
@@ -856,24 +1097,40 @@ Student persona context: {}\nMentor context: {}",
         marks_awarded: marks_awarded_this_question,
         marks_total: total_marks,
         is_first_attempt,
+        is_post_mastery_followup: was_already_mastered,
         concise: concise && marks_awarded_this_question >= total_marks && is_first_attempt,
         rationale: full_rationale,
         criteria: redacted_criteria,
     };
 
-    // Stepped Fixed-Gem reward (only on first attempt or when clearing remaining criteria; never penalizes rating!)
-    let base_gems = if is_first_attempt || !newly_cleared.is_empty() {
-        input.timer_gems_available.max(0)
+    // Stepped Fixed-Gem reward ONLY on the first scored attempt, scaled strictly by marks earned!
+    // 0 marks earned (e.g. refusing to answer / "Nah") -> strictly 0 gems.
+    // Partial marks -> proportional integer multiplier (e.g. 2/4 marks on +30 stage -> +15 gems).
+    let mark_ratio = if total_marks > 0 && marks_awarded_this_question > 0 {
+        (marks_awarded_this_question as f64 / total_marks as f64).clamp(0.0, 1.0)
     } else {
-        0
+        0.0
     };
     let mult = if bootstrap.profile.active_boost_multiplier > 1.0 {
         bootstrap.profile.active_boost_multiplier
     } else {
         1.0
     };
-    let gems_awarded = ((base_gems as f64) * mult).round() as i64;
-    let xp_awarded = if progress.mastered { 25 } else if !newly_cleared.is_empty() { 10 } else { 5 };
+    let gems_awarded = if is_first_attempt && marks_awarded_this_question > 0 {
+        let stage_gems = input.timer_gems_available.max(0) as f64;
+        (stage_gems * mark_ratio * mult).round() as i64
+    } else {
+        0
+    };
+    let xp_awarded = if just_mastered {
+        25
+    } else if !newly_cleared.is_empty() {
+        10
+    } else if is_first_attempt && marks_awarded_this_question > 0 {
+        5
+    } else {
+        0
+    };
 
     if gems_awarded > 0 || xp_awarded > 0 {
         db.award_xp_and_gems(xp_awarded, gems_awarded)?;
@@ -881,7 +1138,7 @@ Student persona context: {}\nMentor context: {}",
         state.total_xp_earned += xp_awarded;
     }
 
-    // Persist user message + evaluation
+    // Persist user message + evaluation + whiteboard strokes
     db.insert_session_message_with_id(
         &user_msg_id,
         &input.session_id,
@@ -890,9 +1147,10 @@ Student persona context: {}\nMentor context: {}",
         "user",
         trimmed,
         whiteboard_rel.as_deref(),
+        whiteboard_strokes_json.as_deref(),
         Some(rating_id),
-        Some(marks_awarded_this_question),
-        Some(total_marks),
+        if was_already_mastered { None } else { Some(marks_awarded_this_question) },
+        if was_already_mastered { None } else { Some(total_marks) },
         Some(&serde_json::to_string(&evaluation)?),
         gems_awarded,
     )?;
@@ -904,6 +1162,7 @@ Student persona context: {}\nMentor context: {}",
         "student",
         "student",
         &student_reply,
+        None,
         None,
         None,
         None,
@@ -959,6 +1218,12 @@ pub async fn send_mentor_message(
         }
     }
 
+    let wb_strokes = if wb_rel.is_some() {
+        input.whiteboard_strokes_json.as_deref()
+    } else {
+        None
+    };
+
     db.insert_session_message_with_id(
         &msg_id,
         &input.session_id,
@@ -967,6 +1232,7 @@ pub async fn send_mentor_message(
         "user",
         trimmed,
         wb_rel.as_deref(),
+        wb_strokes,
         None,
         None,
         None,
@@ -1038,10 +1304,14 @@ pub async fn send_mentor_message(
     } else {
         let provider = resolve_provider(&provider_id, &cfg);
         let sys = format!(
-            "You are Coach Vera, a warm, sharp Socratic Teaching Mentor having a real dialogue with the learner. \
-Respond directly to what the learner just asked — NEVER repeat yourself. \
-STRICT ANTI-SPOILER GUARDRAIL: You are given the hidden remaining mark-scheme points below strictly so you know what direction to nudge the learner toward. NEVER reveal, paraphrase directly, or quote exact answers/formulas from them. Ask a targeted Socratic nudge instead (2–3 sentences). \
-If a whiteboard image is attached, inspect it via Read and comment on their sketch. \
+            "You are Coach Vera, a warm, genuinely helpful Socratic Teaching Mentor having a real dialogue with the learner. \
+Respond directly to what the learner just asked — NEVER repeat yourself and NEVER brush them off with 'look it up in your data booklet'. \
+HELPFUL SCAFFOLDING RULE: If the learner asks for a forgotten formula or relationship (e.g., gravitational potential energy, kinetic energy, SUVAT), \
+explicitly name the relevant physical quantities/variables and their meanings or units (for example: mass m, gravitational field strength g, and height change Δh), \
+and guide them on how to combine those variables themselves — while still letting the learner assemble the final formula and work out the answer on their own. \
+ANTI-SPOILER GUARDRAIL: You are given the hidden remaining mark-scheme points below strictly so you know what direction to nudge the learner toward. \
+NEVER quote the hidden mark-scheme lines or give the final solved numerical/exam answer directly. Keep replies concise and encouraging (2–4 sentences). \
+If a whiteboard image is attached, inspect it via Read and comment specifically on their sketch. \
 Mentor context: {}",
             concept.mentor_prompt_context
         );
@@ -1089,10 +1359,60 @@ Mentor context: {}",
         None,
         None,
         None,
+        None,
         0,
     )?;
 
     build_session_view(db, &input.session_id)
+}
+
+/// Persists the active stepped gem timer for a concept so navigating away to another
+/// step/screen and returning can NEVER reset the gem timer back to S1.
+pub fn sync_concept_timer(db: &Database, input: SyncConceptTimerInput) -> AppResult<()> {
+    let (_lesson_id, current_idx, _plan_json, state_json, status) =
+        db.get_lesson_session_raw(&input.session_id)?;
+    let mut state: SessionProgressState = serde_json::from_str(&state_json).unwrap_or_default();
+
+    let safe_stage = match input.timer_stage.as_str() {
+        "S1" | "S2" | "S3" | "INF" => input.timer_stage,
+        _ => "S1".into(),
+    };
+    let safe_secs = if safe_stage == "INF" {
+        None
+    } else {
+        input.timer_seconds_left.map(|s| s.clamp(0, 600))
+    };
+
+    if let Some(prog) = state.concepts.get_mut(&input.concept_id) {
+        if !prog.first_attempt_done {
+            prog.timer_stage = safe_stage;
+            prog.timer_seconds_left = safe_secs;
+            db.save_lesson_session_state(
+                &input.session_id,
+                current_idx,
+                &serde_json::to_string(&state)?,
+                &status,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Cancels any active/in-progress session(s) for a lesson, removing its messages & progress.
+/// If the lesson was previously completed in an earlier session, it stays marked `completed`!
+pub fn cancel_lesson_session(db: &Database, lesson_id: &str) -> AppResult<LessonRecord> {
+    let _lesson = db.get_lesson_by_id(lesson_id)?;
+    let concepts = db.list_concepts(lesson_id)?;
+    let had_completed_before = db.has_completed_session_for_lesson(lesson_id)?;
+    let next_status = if had_completed_before {
+        "completed"
+    } else if concepts.is_empty() {
+        "draft"
+    } else {
+        "ready"
+    };
+    db.cancel_active_sessions_for_lesson(lesson_id, next_status)?;
+    db.get_lesson_by_id(lesson_id)
 }
 
 pub fn build_session_view(db: &Database, session_id: &str) -> AppResult<LessonSessionView> {
@@ -1135,6 +1455,12 @@ pub fn build_session_view(db: &Database, session_id: &str) -> AppResult<LessonSe
             marks_total: total_marks,
             first_attempt_done: prog.map(|p| p.first_attempt_done).unwrap_or(false),
             mastered: prog.map(|p| p.mastered).unwrap_or(false),
+            timer_stage: prog
+                .map(|p| p.timer_stage.clone())
+                .unwrap_or_else(default_timer_stage),
+            timer_seconds_left: prog
+                .map(|p| p.timer_seconds_left)
+                .unwrap_or_else(default_timer_seconds_left),
             criteria: build_redacted_criteria(&q.criteria, &cleared),
         })
     });
@@ -1264,6 +1590,33 @@ impl Database {
         Ok(())
     }
 
+    pub fn has_completed_session_for_lesson(&self, lesson_id: &str) -> AppResult<bool> {
+        let conn = self.lock_conn()?;
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM lesson_sessions WHERE lesson_id = ?1 AND status = 'completed'",
+            params![lesson_id],
+            |r| r.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
+    pub fn cancel_active_sessions_for_lesson(
+        &self,
+        lesson_id: &str,
+        next_lesson_status: &str,
+    ) -> AppResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "DELETE FROM lesson_sessions WHERE lesson_id = ?1 AND status = 'active'",
+            params![lesson_id],
+        )?;
+        conn.execute(
+            "UPDATE lessons SET status = ?1, updated_at = ?2 WHERE id = ?3",
+            params![next_lesson_status, Utc::now().to_rfc3339(), lesson_id],
+        )?;
+        Ok(())
+    }
+
     pub fn count_session_messages_for_concept(
         &self,
         session_id: &str,
@@ -1289,6 +1642,7 @@ impl Database {
         sender_role: &str,
         content: &str,
         whiteboard_snapshot_path: Option<&str>,
+        whiteboard_strokes_json: Option<&str>,
         chess_rating: Option<&str>,
         marks_awarded: Option<i64>,
         marks_total: Option<i64>,
@@ -1304,6 +1658,7 @@ impl Database {
             sender_role,
             content,
             whiteboard_snapshot_path,
+            whiteboard_strokes_json,
             chess_rating,
             marks_awarded,
             marks_total,
@@ -1323,6 +1678,7 @@ impl Database {
         sender_role: &str,
         content: &str,
         whiteboard_snapshot_path: Option<&str>,
+        whiteboard_strokes_json: Option<&str>,
         chess_rating: Option<&str>,
         marks_awarded: Option<i64>,
         marks_total: Option<i64>,
@@ -1334,9 +1690,9 @@ impl Database {
         conn.execute(
             "INSERT INTO session_messages (
                 id, session_id, concept_id, channel, sender_role, content,
-                whiteboard_snapshot_path, chess_rating, marks_awarded, marks_total,
+                whiteboard_snapshot_path, whiteboard_strokes_json, chess_rating, marks_awarded, marks_total,
                 evaluation_json, gems_awarded, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 id,
                 session_id,
@@ -1345,6 +1701,7 @@ impl Database {
                 sender_role,
                 content,
                 whiteboard_snapshot_path,
+                whiteboard_strokes_json,
                 chess_rating,
                 marks_awarded,
                 marks_total,
@@ -1362,17 +1719,18 @@ impl Database {
         concept_id: Option<&str>,
     ) -> AppResult<Vec<SessionMessageDto>> {
         let conn = self.lock_conn()?;
+        let app_data_dir = self.app_data_dir().to_path_buf();
         let mut results = Vec::new();
         let sql = if concept_id.is_some() {
             "SELECT id, session_id, concept_id, channel, sender_role, content,
-                    whiteboard_snapshot_path, chess_rating, marks_awarded, marks_total,
+                    whiteboard_snapshot_path, whiteboard_strokes_json, chess_rating, marks_awarded, marks_total,
                     evaluation_json, gems_awarded, created_at
              FROM session_messages
              WHERE session_id = ?1 AND concept_id = ?2
              ORDER BY created_at ASC, rowid ASC"
         } else {
             "SELECT id, session_id, concept_id, channel, sender_role, content,
-                    whiteboard_snapshot_path, chess_rating, marks_awarded, marks_total,
+                    whiteboard_snapshot_path, whiteboard_strokes_json, chess_rating, marks_awarded, marks_total,
                     evaluation_json, gems_awarded, created_at
              FROM session_messages
              WHERE session_id = ?1
@@ -1382,7 +1740,8 @@ impl Database {
         let mut stmt = conn.prepare(sql)?;
         let map_row = |r: &rusqlite::Row<'_>| {
             let wb: Option<String> = r.get(6)?;
-            let eval_raw: Option<String> = r.get(10)?;
+            let wb_strokes: Option<String> = r.get(7)?;
+            let eval_raw: Option<String> = r.get(11)?;
             let mut evaluation: Option<RatingEvaluation> = None;
             let mut marks_label: Option<String> = None;
             let mut source_label: Option<String> = None;
@@ -1396,6 +1755,16 @@ impl Database {
                 }
             }
 
+            let whiteboard_preview_data_url = wb.as_deref().and_then(|rel| {
+                let full = app_data_dir.join(rel);
+                std::fs::read(full).ok().map(|bytes| {
+                    format!(
+                        "data:image/png;base64,{}",
+                        base64::engine::general_purpose::STANDARD.encode(bytes)
+                    )
+                })
+            });
+
             Ok(SessionMessageDto {
                 id: r.get(0)?,
                 session_id: r.get(1)?,
@@ -1404,14 +1773,16 @@ impl Database {
                 sender_role: r.get(4)?,
                 content: r.get(5)?,
                 has_whiteboard: wb.is_some(),
-                chess_rating: r.get(7)?,
-                marks_awarded: r.get(8)?,
-                marks_total: r.get(9)?,
+                whiteboard_preview_data_url,
+                whiteboard_strokes_json: wb_strokes,
+                chess_rating: r.get(8)?,
+                marks_awarded: r.get(9)?,
+                marks_total: r.get(10)?,
                 marks_label,
                 source_label,
                 evaluation,
-                gems_awarded: r.get(11)?,
-                created_at: r.get(12)?,
+                gems_awarded: r.get(12)?,
+                created_at: r.get(13)?,
             })
         };
 
@@ -1517,11 +1888,24 @@ mod tests {
             compute_chess_rating(1, 4, 1, true, true, 14, false),
             "inaccuracy"
         );
-        // Fundamental misconception -> Blunder
+        // Fundamental misconception with 0 marks -> Blunder
         assert_eq!(
             compute_chess_rating(0, 4, 0, true, true, 12, true),
             "blunder"
         );
+        // Partial credit (2/4 marks) + misconception on other part -> Mistake, NEVER Blunder!
+        assert_eq!(
+            calibrate_chess_rating(Some("blunder"), 2, 4, 2, true, false, false, 20, true),
+            "mistake"
+        );
+        // Raw exam prompt gets framed conversationally with varied openings per concept
+        let framed_a = frame_as_student_question("Calculate the maximum height.", "concept-a");
+        let framed_b = frame_as_student_question("Calculate the maximum height.", "concept-b");
+        assert!(framed_a.contains("Calculate the maximum height."));
+        assert_ne!(framed_a, framed_b);
+        // Already-conversational student prompt is left untouched
+        let organic = "Wait, why does momentum stay conserved even when the trolleys stick together?";
+        assert_eq!(frame_as_student_question(organic, "concept-c"), organic);
     }
 
     #[tokio::test]
@@ -1582,6 +1966,7 @@ mod tests {
                 concept_id: concept.id.clone(),
                 user_text: "The waves arrive out of phase at the quiet point.".into(),
                 whiteboard_png_base64: None,
+                whiteboard_strokes_json: None,
                 timer_gems_available: 30,
             },
         )
@@ -1603,6 +1988,7 @@ mod tests {
                 concept_id: concept.id.clone(),
                 user_text: "Their path difference equals (n + 1/2) lambda for destructive cancellation.".into(),
                 whiteboard_png_base64: None,
+                whiteboard_strokes_json: None,
                 timer_gems_available: 15,
             },
         )
@@ -1622,10 +2008,64 @@ mod tests {
                 concept_id: concept.id.clone(),
                 user_text: "Can you double-check my phrasing?".into(),
                 whiteboard_png_base64: None,
+                whiteboard_strokes_json: None,
             },
         )
         .await
         .unwrap();
         assert!(after_mentor.messages.iter().any(|m| m.channel == "mentor" && m.sender_role == "user"));
+
+        // Cancelling an in-progress lesson clears active sessions and restores status to ready
+        let cancelled = cancel_lesson_session(&db, &lesson.id).unwrap();
+        assert_eq!(cancelled.status, "ready");
+        assert!(db.find_active_lesson_session(&lesson.id).unwrap().is_none());
+
+        // 0 marks earned ("Nah") MUST earn 0 gems, and synced timer MUST persist across step switches
+        let s2 = start_or_resume_lesson_session(&db, &lesson.id, Some("teach")).unwrap();
+        sync_concept_timer(
+            &db,
+            SyncConceptTimerInput {
+                session_id: s2.session_id.clone(),
+                concept_id: concept.id.clone(),
+                timer_stage: "S2".into(),
+                timer_seconds_left: Some(42),
+            },
+        )
+        .unwrap();
+        let resumed = start_or_resume_lesson_session(&db, &lesson.id, Some("teach")).unwrap();
+        assert_eq!(resumed.teach_snapshot.as_ref().unwrap().timer_stage, "S2");
+        assert_eq!(resumed.teach_snapshot.as_ref().unwrap().timer_seconds_left, Some(42));
+
+        let refused = submit_teaching_reply(
+            &db,
+            SubmitTeachingReplyInput {
+                session_id: s2.session_id.clone(),
+                concept_id: concept.id.clone(),
+                user_text: "Nah".into(),
+                whiteboard_png_base64: None,
+                whiteboard_strokes_json: None,
+                timer_gems_available: 30,
+            },
+        )
+        .await
+        .unwrap();
+        let nah_msg = refused
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.channel == "student" && m.sender_role == "user")
+            .unwrap();
+        assert_eq!(nah_msg.marks_awarded, Some(0));
+        assert_eq!(nah_msg.gems_awarded, 0);
+
+        // Complete the lesson, then restart and cancel -> MUST remain 'completed'!
+        let done = advance_lesson_step(&db, &s2.session_id, Some(s2.steps.len() - 1)).unwrap();
+        let completed_view = advance_lesson_step(&db, &done.session_id, None).unwrap();
+        assert_eq!(completed_view.lesson.status, "completed");
+
+        let restarted = start_or_resume_lesson_session(&db, &lesson.id, Some("learn")).unwrap();
+        assert_eq!(restarted.lesson.status, "in_progress");
+        let after_cancel = cancel_lesson_session(&db, &lesson.id).unwrap();
+        assert_eq!(after_cancel.status, "completed");
     }
 }

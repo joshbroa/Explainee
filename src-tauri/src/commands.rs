@@ -7,6 +7,7 @@ use crate::ai::http_providers::{discover_local_models, LocalModelDiscovery};
 use crate::ai::lesson_builder::{
     run_autonomous_lesson_builder, GenerateLessonInput, GeneratedLessonResult,
 };
+use crate::ai::kokoro_proxy::KokoroProxyManager;
 use crate::ai::mcp_server::{EmbeddedMcpManager, McpServerStatus};
 use crate::ai::secrets::{delete_api_key, list_key_statuses, set_api_key, KeySlotStatus};
 use crate::ai::{resolve_provider, AiProviderConfig, CliToolStatus, ProviderHealth};
@@ -15,6 +16,7 @@ use crate::db::Database;
 use crate::error::AppResult;
 use crate::lesson_engine::{
     self, LessonSessionView, SendMentorMessageInput, SubmitTeachingReplyInput,
+    SyncConceptTimerInput,
 };
 use crate::models::{
     AddContextAssetBytesInput, AddContextAssetPathInput, BootstrapState, ConceptRecord,
@@ -175,6 +177,13 @@ pub async fn transcribe_stt_audio(
     transcribe_stt(&cfg, &bootstrap.settings.stt_provider, input).await
 }
 
+#[tauri::command]
+pub async fn ensure_kokoro_proxy(
+    proxy: State<'_, KokoroProxyManager>,
+) -> AppResult<String> {
+    proxy.ensure_started().await
+}
+
 // --- Interleaved Lesson Engine & Dual-Agent Teaching Arena ---
 
 #[tauri::command]
@@ -184,6 +193,22 @@ pub fn start_or_resume_lesson_session(
     preferred_mode: Option<String>,
 ) -> AppResult<LessonSessionView> {
     lesson_engine::start_or_resume_lesson_session(&db, &lesson_id, preferred_mode.as_deref())
+}
+
+#[tauri::command]
+pub fn cancel_lesson_session(
+    db: State<'_, Arc<Database>>,
+    lesson_id: String,
+) -> AppResult<LessonRecord> {
+    lesson_engine::cancel_lesson_session(&db, &lesson_id)
+}
+
+#[tauri::command]
+pub fn sync_concept_timer(
+    db: State<'_, Arc<Database>>,
+    input: SyncConceptTimerInput,
+) -> AppResult<()> {
+    lesson_engine::sync_concept_timer(&db, input)
 }
 
 #[tauri::command]

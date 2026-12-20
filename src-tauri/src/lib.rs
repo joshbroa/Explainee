@@ -11,6 +11,7 @@ mod voice;
 use std::sync::Arc;
 use tauri::Manager;
 
+use crate::ai::kokoro_proxy::KokoroProxyManager;
 use crate::ai::mcp_server::EmbeddedMcpManager;
 use crate::db::Database;
 
@@ -29,6 +30,8 @@ pub fn run() {
             std::fs::create_dir_all(app_data_dir.join("assets"))?;
             std::fs::create_dir_all(app_data_dir.join("whiteboards"))?;
             std::fs::create_dir_all(app_data_dir.join("audio_cache"))?;
+            let kokoro_cache_dir = app_data_dir.join("kokoro_cache");
+            std::fs::create_dir_all(&kokoro_cache_dir)?;
 
             let db_path = app_data_dir.join("explainee.db");
             let database = Arc::new(
@@ -37,8 +40,10 @@ pub fn run() {
             );
 
             let mcp_manager = EmbeddedMcpManager::new(Arc::clone(&database));
+            let kokoro_proxy = KokoroProxyManager::new(kokoro_cache_dir);
             app.manage(database);
             app.manage(mcp_manager);
+            app.manage(kokoro_proxy);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -53,10 +58,13 @@ pub fn run() {
             commands::remove_api_key_secret,
             commands::get_mcp_server_status,
             commands::toggle_mcp_server,
+            commands::ensure_kokoro_proxy,
             commands::generate_lesson_autonomously,
             commands::synthesize_tts_audio,
             commands::transcribe_stt_audio,
             commands::start_or_resume_lesson_session,
+            commands::cancel_lesson_session,
+            commands::sync_concept_timer,
             commands::advance_lesson_step,
             commands::submit_teaching_reply,
             commands::send_mentor_message,

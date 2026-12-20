@@ -24,6 +24,7 @@ import {
 import { sfx } from '../audio/sfx';
 import {
   addContextAssetFromFile,
+  cancelLessonSession,
   createConcept,
   createCourse,
   createLesson,
@@ -129,6 +130,8 @@ export function CoursesView({
 
   // Asset Preview Modal
   const [assetPreview, setAssetPreview] = useState<ContextAssetPreview | null>(null);
+  const [cancelLessonTarget, setCancelLessonTarget] = useState<LessonRecord | null>(null);
+  const [cancellingLesson, setCancellingLesson] = useState(false);
 
   // Hidden file inputs for browser upload / archive import
   const vaultFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -572,24 +575,38 @@ export function CoursesView({
           isSelected ? 'bg-[#EFF6FF]/60' : 'hover:bg-[#F8FAFC]'
         }`}
       >
-        <button
-          type="button"
-          onClick={() => {
-            sfx.play('ui_click');
-            setSelectedLessonId(isSelected ? null : lesson.id);
-          }}
-          className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
-        >
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
           {lesson.status === 'completed' ? (
             <CheckCircle2 className="w-4 h-4 text-[#16A34A] shrink-0" />
           ) : lesson.status === 'in_progress' ? (
-            <span className="w-4 h-4 rounded-full border-2 border-[#2563EB] flex items-center justify-center shrink-0">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#2563EB]" />
-            </span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                sfx.play('ui_click');
+                setCancelLessonTarget(lesson);
+              }}
+              className="group w-5 h-5 rounded-full inline-flex items-center justify-center shrink-0 hover:bg-[#FEF2F2] transition-colors cursor-pointer"
+              title="Cancel in-progress lesson"
+              aria-label={`Cancel in-progress lesson ${lesson.title}`}
+            >
+              <span className="w-4 h-4 rounded-full border-2 border-[#2563EB] group-hover:border-[#CA3431] flex items-center justify-center transition-colors">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#2563EB] group-hover:hidden" />
+                <X className="w-2.5 h-2.5 text-[#CA3431] hidden group-hover:block stroke-[3]" />
+              </span>
+            </button>
           ) : (
             <span className="w-4 h-4 rounded-full border border-[#CBD5E1] shrink-0" />
           )}
-          <div className="min-w-0">
+
+          <button
+            type="button"
+            onClick={() => {
+              sfx.play('ui_click');
+              setSelectedLessonId(isSelected ? null : lesson.id);
+            }}
+            className="min-w-0 flex-1 text-left cursor-pointer"
+          >
             <div
               className={`text-[13px] truncate ${
                 isSelected || lesson.status === 'in_progress'
@@ -606,9 +623,12 @@ export function CoursesView({
               {lesson.lessonAssetCount > 0 && (
                 <span>· {lesson.lessonAssetCount} files</span>
               )}
+              {lesson.status === 'in_progress' && (
+                <span className="text-[#2563EB]">· In progress</span>
+              )}
             </div>
-          </div>
-        </button>
+          </button>
+        </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
           <span className="text-[11px] text-[#64748B] font-mono-tabular inline-flex items-center gap-1 mr-1">
@@ -1607,6 +1627,72 @@ export function CoursesView({
                   </div>
                 ))
               )}
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Cancel In-Progress Lesson Confirmation Modal */}
+      {cancelLessonTarget && (
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/35 flex items-center justify-center p-6">
+          <div className="w-full max-w-md bg-white border border-[#CBD5E1] rounded-lg shadow-[0_8px_24px_-6px_rgba(15,23,42,0.18)] overflow-hidden">
+            <header className="h-11 px-4 border-b border-[#E2E8F0] flex items-center justify-between gap-3">
+              <h3 className="text-[13px] font-semibold text-[#0F172A]">
+                Cancel In-Progress Lesson
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCancelLessonTarget(null)}
+                className={`h-7 w-7 inline-flex items-center justify-center cursor-pointer ${NORDIC.ghostBtn}`}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </header>
+
+            <div className="p-4 space-y-4">
+              <p className="text-[12px] text-[#334155] leading-relaxed">
+                Are you sure you want to cancel your active session for{' '}
+                <span className="font-semibold text-[#0F172A]">
+                  {cancelLessonTarget.title}
+                </span>
+                ? This will reset your current step progress and clear the in-progress conversation for this lesson so you can start fresh.
+              </p>
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={cancellingLesson}
+                  onClick={() => setCancelLessonTarget(null)}
+                  className={`h-8 px-3 text-[12px] font-medium cursor-pointer ${NORDIC.secondaryBtn}`}
+                >
+                  Keep Progress
+                </button>
+                <button
+                  type="button"
+                  disabled={cancellingLesson}
+                  onClick={async () => {
+                    if (!cancelLessonTarget || !detail) return;
+                    setCancellingLesson(true);
+                    try {
+                      await cancelLessonSession(cancelLessonTarget.id);
+                      sfx.play('ui_click');
+                      const title = cancelLessonTarget.title;
+                      setCancelLessonTarget(null);
+                      await refreshAll(detail.course.id);
+                      flashNotice('ok', `Cancelled active session for "${title}"`);
+                    } catch (err) {
+                      flashNotice(
+                        'err',
+                        err instanceof Error ? err.message : String(err),
+                      );
+                    } finally {
+                      setCancellingLesson(false);
+                    }
+                  }}
+                  className="h-8 px-3.5 text-[12px] font-semibold rounded-md bg-[#CA3431] hover:bg-[#B42318] text-white transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {cancellingLesson ? 'Cancelling...' : 'Cancel Lesson'}
+                </button>
+              </div>
             </div>
           </div>
         </div>
