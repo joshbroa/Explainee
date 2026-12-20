@@ -1,4 +1,4 @@
-import { ReactNode } from 'react';
+import { ReactNode, useEffect, useState } from 'react';
 import { ChevronRight, Flame, Gem, Zap } from 'lucide-react';
 import { sfx } from '../../audio/sfx';
 import { NORDIC } from '../../theme/nordic';
@@ -13,9 +13,9 @@ interface TopHeaderProps {
   onNavigate: (section: NavSectionId) => void;
 }
 
-function formatBoostRemaining(expiresAt: string | null): string | null {
+function formatBoostRemaining(expiresAt: string | null, nowMs: number): string | null {
   if (!expiresAt) return null;
-  const remainingMs = new Date(expiresAt).getTime() - Date.now();
+  const remainingMs = new Date(expiresAt).getTime() - nowMs;
   if (Number.isNaN(remainingMs) || remainingMs <= 0) return null;
   const totalSec = Math.floor(remainingMs / 1000);
   const mins = Math.floor(totalSec / 60);
@@ -30,7 +30,16 @@ export function TopHeader({
   profile,
   onNavigate,
 }: TopHeaderProps) {
-  const boostRemaining = formatBoostRemaining(profile.activeBoostExpiresAt);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!profile.activeBoostExpiresAt || profile.activeBoostMultiplier <= 1) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [profile.activeBoostExpiresAt, profile.activeBoostMultiplier]);
+
+  const boostRemaining = formatBoostRemaining(profile.activeBoostExpiresAt, nowMs);
   const hasActiveBoost = profile.activeBoostMultiplier > 1 && boostRemaining !== null;
 
   const navigateWithClick = (section: NavSectionId) => {

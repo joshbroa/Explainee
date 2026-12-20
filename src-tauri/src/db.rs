@@ -47,6 +47,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "004_consolidation_sessions",
         sql: include_str!("../migrations/004_consolidation_sessions.sql"),
     },
+    Migration {
+        version: 5,
+        name: "005_gamification_activity",
+        sql: include_str!("../migrations/005_gamification_activity.sql"),
+    },
 ];
 
 pub struct Database {
@@ -183,6 +188,8 @@ impl Database {
 
     pub fn get_bootstrap_state(&self) -> AppResult<BootstrapState> {
         let conn = self.lock_conn()?;
+        let _ = crate::gamification::resolve_active_boost_multiplier(&conn)?;
+        let _ = crate::gamification::reconcile_streak_for_date(&conn, chrono::Local::now().date_naive())?;
         let profile = Self::query_profile(&conn)?;
         let settings = Self::query_settings(&conn)?;
         let counts = Self::query_counts(&conn)?;

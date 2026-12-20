@@ -922,15 +922,24 @@ pub async fn submit_consolidation_answer(
                 .collect::<Vec<_>>()
                 .join("\n");
 
-            let sys = "You produce TWO COMPLETELY SEPARATE outputs for Explainee's Dual-Agent Teaching Arena:\n\
-1. COACH VERA (Teaching Mentor & Marker -> `newlyClearedIndices`, `concise`, `misconception`, `suggestedRating`, `rationale`):\n\
+            let (student_name, student_persona) =
+                crate::gamification::student_persona_prompt(&bootstrap.profile.active_student_agent_id);
+            let (mentor_name, mentor_persona) =
+                crate::gamification::mentor_persona_prompt(&bootstrap.profile.active_mentor_agent_id);
+
+            let sys = format!(
+                "You produce TWO COMPLETELY SEPARATE outputs for Explainee's Dual-Agent Teaching Arena:\n\
+1. {mentor_name} (Teaching Mentor & Marker -> `newlyClearedIndices`, `concise`, `misconception`, `suggestedRating`, `rationale`):\n\
+   - Persona: {mentor_persona}\n\
    - Fairly and non-pedantically grade the learner's explanation (and attached whiteboard PNG via Read if provided) against the mark scheme.\n\
    - NEVER rate a partial-credit answer as `blunder` — reserve `blunder` strictly for 0-mark wrong/nonsensical answers.\n\
    - In `rationale`, NEVER reveal or quote ANY uncleared mark-scheme criterion or exact formula.\n\
-2. STUDENT PERSONA (`studentFollowUp`):\n\
+2. {student_name} (Student Persona -> `studentFollowUp`):\n\
+   - Persona: {student_persona}\n\
    - Write STRICTLY in-character as a curious classmate/peer student who is LEARNING from the user and has NO knowledge of any mark scheme, marks, or grades!\n\
    - CRITICAL: `studentFollowUp` MUST NEVER grade the user, NEVER mention marks, points, M1/A1, mark schemes, rubrics, or say examiner phrases like 'good recall', 'you missed 2 marks', or 'correct answer'.\n\
-   - React naturally like a fellow student: if everything is now clear (all criteria cleared), thank the learner warmly in 1–2 short sentences saying it totally makes sense now and ask ZERO new questions! If something is still unexplained, ask ONE genuine, curious classmate question about the part you still don't get (never revealing the hidden answer).";
+   - React naturally like a fellow student: if everything is now clear (all criteria cleared), thank the learner warmly in 1–2 short sentences saying it totally makes sense now and ask ZERO new questions! If something is still unexplained, ask ONE genuine, curious classmate question about the part you still don't get (never revealing the hidden answer)."
+            );
 
             let prompt = format!(
                 "ACTIVE RECALL CONCEPT: {}\nQUESTION ({} marks): {}\nALREADY_MASTERED: {}\nMARK SCHEME:\n{}\n\nLEARNER ANSWER:\n{}\nWHITEBOARD_ATTACHED: {}",
@@ -945,7 +954,7 @@ pub async fn submit_consolidation_answer(
 
             let resp = provider
                 .complete(LlmRequest {
-                    system_prompt: sys.into(),
+                    system_prompt: sys,
                     messages: vec![LlmMessage {
                         role: "user".into(),
                         content: prompt,
@@ -1047,17 +1056,12 @@ pub async fn submit_consolidation_answer(
     } else {
         0.0
     };
-    let mult = if bootstrap.profile.active_boost_multiplier > 1.0 {
-        bootstrap.profile.active_boost_multiplier
-    } else {
-        1.0
-    };
-    let gems_awarded = if is_first_attempt && marks_awarded > 0 {
-        ((input.timer_gems_available.max(0) as f64) * mark_ratio * mult).round() as i64
+    let base_gems = if is_first_attempt && marks_awarded > 0 {
+        ((input.timer_gems_available.max(0) as f64) * mark_ratio).round() as i64
     } else {
         0
     };
-    let xp_awarded = if just_mastered {
+    let base_xp = if just_mastered {
         20
     } else if !newly_cleared.is_empty() {
         10
@@ -1067,11 +1071,14 @@ pub async fn submit_consolidation_answer(
         0
     };
 
-    if gems_awarded > 0 || xp_awarded > 0 {
-        db.award_xp_and_gems(xp_awarded, gems_awarded)?;
-        total_gems += gems_awarded;
-        total_xp += xp_awarded;
-    }
+    let gems_awarded = if base_gems > 0 || base_xp > 0 {
+        let (final_xp, final_gems) = db.award_xp_and_gems(base_xp, base_gems)?;
+        total_gems += final_gems;
+        total_xp += final_xp;
+        final_gems
+    } else {
+        0
+    };
 
     let redacted_criteria = build_redacted_criteria(&item.criteria, &cleared_set);
     let evaluation = RatingEvaluation {
@@ -1253,12 +1260,17 @@ pub async fn send_consolidation_mentor_message(
             hints[turn_count % hints.len()].clone()
         }
     } else {
+        let (mentor_name, mentor_persona) =
+            crate::gamification::mentor_persona_prompt(&bootstrap.profile.active_mentor_agent_id);
         let provider = resolve_provider(&provider_id, &cfg);
-        let sys = "You are Coach Vera, a warm, genuinely helpful Socratic Teaching Mentor supporting the learner during an FSRS active-recall session. \
+        let sys = format!(
+            "{mentor_persona} \
+You are supporting the learner as {mentor_name} during an FSRS active-recall session. \
 Respond directly to what the learner just asked — NEVER repeat yourself and NEVER brush them off with 'look it up in your data booklet'. \
 HELPFUL SCAFFOLDING RULE: If the learner asks for a forgotten formula or relationship, explicitly name the relevant physical quantities/variables and their meanings or units, and guide them to assemble the relationship themselves without giving away the solved exam answer. \
 ANTI-SPOILER GUARDRAIL: You see the hidden remaining mark-scheme points strictly so you know which direction to nudge toward — NEVER quote them or hand over the final answer directly (2–4 sentences). \
-If a whiteboard image is attached, inspect it via Read and comment specifically on their sketch.";
+If a whiteboard image is attached, inspect it via Read and comment specifically on their sketch."
+        );
 
         let prompt = format!(
             "RECALL CONCEPT: {}\nSPOILER-FREE GOAL: {}\nREMAINING UNEXPLAINED POINTS ({}):\n{}\n\nRECENT MENTOR CHAT:\n{}\n\nLATEST LEARNER MESSAGE: {}",
@@ -1272,7 +1284,7 @@ If a whiteboard image is attached, inspect it via Read and comment specifically 
 
         let resp = provider
             .complete(LlmRequest {
-                system_prompt: sys.into(),
+                system_prompt: sys,
                 messages: vec![LlmMessage {
                     role: "user".into(),
                     content: prompt,
@@ -1337,10 +1349,10 @@ pub fn advance_consolidation_item(
 
     let next_idx = current_idx + 1;
     if next_idx >= items.len() {
-        // Sprint complete! Award consolidation completion XP bonus
-        let bonus_xp = 25;
-        db.award_xp_and_gems(bonus_xp, 0)?;
-        total_xp += bonus_xp;
+        // Sprint complete! Award consolidation completion XP bonus + record daily streak completion
+        let (awarded_xp, _) = db.award_xp_and_gems(25, 0)?;
+        total_xp += awarded_xp;
+        let _ = db.record_daily_completion("consolidation");
         db.save_consolidation_session(
             session_id,
             "completed",

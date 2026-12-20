@@ -115,7 +115,7 @@ export function ConsolidationView({
   });
 
   const studentAgent = AGENT_CATALOG[profile.activeStudentAgentId] ?? AGENT_CATALOG.alex;
-  const mentorAgent = AGENT_CATALOG[profile.activeMentorAgentId] ?? AGENT_CATALOG.vera;
+  const mentorAgent = AGENT_CATALOG[profile.activeMentorAgentId] ?? AGENT_CATALOG.coach_vera;
 
   useEffect(() => () => stopSpeaking(), []);
 

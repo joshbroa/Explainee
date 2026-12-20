@@ -508,3 +508,65 @@ pub fn import_explainee_archive_bytes(
 ) -> AppResult<ImportArchiveResult> {
     archive::import_archive_bytes(&db, &bytes, target_course_id.as_deref())
 }
+
+// --- Milestone 6: Gamification, Chests, Gem Shop & 2D Character Creator ---
+
+#[tauri::command]
+pub fn get_gamification_state(
+    db: State<'_, Arc<Database>>,
+) -> AppResult<crate::gamification::GamificationStateDto> {
+    db.get_gamification_state()
+}
+
+#[tauri::command]
+pub fn open_chest(
+    db: State<'_, Arc<Database>>,
+    chest_id: String,
+) -> AppResult<crate::gamification::OpenChestRewardDto> {
+    db.open_chest(&chest_id)
+}
+
+#[tauri::command]
+pub fn activate_inventory_boost(
+    db: State<'_, Arc<Database>>,
+    inventory_item_id: String,
+) -> AppResult<BootstrapState> {
+    db.activate_inventory_boost(&inventory_item_id)
+}
+
+#[tauri::command]
+pub fn purchase_shop_item(
+    db: State<'_, Arc<Database>>,
+    item_id: String,
+) -> AppResult<BootstrapState> {
+    db.purchase_shop_item(&item_id)
+}
+
+#[tauri::command]
+pub fn equip_agent(
+    db: State<'_, Arc<Database>>,
+    role: String,
+    agent_id: String,
+) -> AppResult<BootstrapState> {
+    db.equip_agent(&role, &agent_id)
+}
+
+#[tauri::command]
+pub fn update_avatar_config(
+    db: State<'_, Arc<Database>>,
+    avatar_config: crate::models::AvatarConfig,
+) -> AppResult<BootstrapState> {
+    db.update_avatar_config(avatar_config)
+}
+
+#[tauri::command]
+pub fn get_profile_stats(
+    db: State<'_, Arc<Database>>,
+) -> AppResult<crate::gamification::ProfileStatsDto> {
+    db.get_profile_stats()
+}
+
+#[tauri::command]
+pub fn dismiss_streak_freeze_notice(db: State<'_, Arc<Database>>) -> AppResult<()> {
+    db.dismiss_streak_freeze_notice()
+}

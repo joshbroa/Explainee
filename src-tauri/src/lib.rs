@@ -4,6 +4,7 @@ mod commands;
 mod consolidation;
 mod db;
 mod error;
+mod gamification;
 mod ingestion;
 mod lesson_engine;
 mod models;
@@ -102,6 +103,14 @@ pub fn run() {
             commands::export_lesson_archive,
             commands::import_explainee_archive_path,
             commands::import_explainee_archive_bytes,
+            commands::get_gamification_state,
+            commands::open_chest,
+            commands::activate_inventory_boost,
+            commands::purchase_shop_item,
+            commands::equip_agent,
+            commands::update_avatar_config,
+            commands::get_profile_stats,
+            commands::dismiss_streak_freeze_notice,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Explainee desktop application");

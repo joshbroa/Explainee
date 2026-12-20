@@ -7,19 +7,27 @@ import {
   Flame,
   Gem,
   Layers,
+  Package,
   Plus,
   Shield,
   Volume2,
+  X,
   Zap,
 } from 'lucide-react';
 import { sfx } from '../audio/sfx';
 import { ChessRatingGlyph } from '../components/teaching/ChessRatingGlyph';
-import { getConsolidationQueue, listCourses } from '../lib/tauri';
+import {
+  dismissStreakFreezeNotice,
+  getConsolidationQueue,
+  getGamificationState,
+  listCourses,
+} from '../lib/tauri';
 import { CHESS_RATING_ORDER, CHESS_RATINGS, NORDIC } from '../theme/nordic';
 import {
   BootstrapState,
   ConsolidationQueueView,
   CourseSummary,
+  GamificationStateDto,
   NavSectionId,
 } from '../types/domain';
 
@@ -27,6 +35,7 @@ interface HomeViewProps {
   bootstrap: BootstrapState;
   onNavigate: (section: NavSectionId) => void;
   onOpenCourse: (courseId: string | null) => void;
+  onOpenChestVault: () => void;
 }
 
 const WEEK_DAYS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
@@ -35,9 +44,12 @@ export function HomeView({
   bootstrap,
   onNavigate,
   onOpenCourse,
+  onOpenChestVault,
 }: HomeViewProps) {
   const [courses, setCourses] = useState<CourseSummary[]>([]);
   const [recallQueue, setRecallQueue] = useState<ConsolidationQueueView | null>(null);
+  const [gamification, setGamification] = useState<GamificationStateDto | null>(null);
+  const [freezeNotice, setFreezeNotice] = useState<string | null>(null);
   const { profile, counts, settings } = bootstrap;
 
   useEffect(() => {
@@ -56,10 +68,26 @@ export function HomeView({
       .catch(() => {
         if (mounted) setRecallQueue(null);
       });
+    getGamificationState()
+      .then((g) => {
+        if (mounted) {
+          setGamification(g);
+          setFreezeNotice(g.streakFreezeNotice);
+        }
+      })
+      .catch(() => {
+        if (mounted) setGamification(null);
+      });
     return () => {
       mounted = false;
     };
-  }, [bootstrap.counts.coursesCount, bootstrap.counts.lessonsCount, bootstrap.counts.dueReviewsCount]);
+  }, [
+    bootstrap.counts.coursesCount,
+    bootstrap.counts.lessonsCount,
+    bootstrap.counts.dueReviewsCount,
+    bootstrap.profile.gems,
+    bootstrap.profile.streakCount,
+  ]);
 
   const xpPct = Math.min(
     100,
@@ -72,6 +100,26 @@ export function HomeView({
       {/* Left 62%: Daily Streak + XP Bar + Active Courses */}
       <div className="w-[62%] h-full min-w-0 min-h-0 flex flex-col gap-[1px] bg-[#E2E8F0]">
         <section className="bg-white px-5 py-4 shrink-0 space-y-3.5">
+          {freezeNotice && (
+            <div className="px-3.5 py-2 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] flex items-center justify-between gap-2 text-[12px] text-[#1E3A8A]">
+              <div className="flex items-center gap-2 min-w-0">
+                <Shield className="w-4 h-4 text-[#2563EB] shrink-0" />
+                <span className="truncate font-medium">{freezeNotice}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setFreezeNotice(null);
+                  void dismissStreakFreezeNotice();
+                }}
+                className="text-[#475569] hover:text-[#0F172A] cursor-pointer shrink-0"
+                aria-label="Dismiss streak freeze notice"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0">
               <h1 className="text-[14px] font-semibold text-[#0F172A] truncate">
@@ -83,6 +131,25 @@ export function HomeView({
                   : `${counts.lessonsCount} lessons and ${counts.conceptsCount} concepts across ${courses.length} ${courses.length === 1 ? 'course' : 'courses'}.`}
               </p>
             </div>
+
+            {gamification && gamification.pendingChests.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  sfx.play('nav_switch');
+                  onOpenChestVault();
+                }}
+                className={`h-8 px-3 inline-flex items-center gap-1.5 text-[12px] font-semibold shrink-0 cursor-pointer ${NORDIC.primaryBtn}`}
+              >
+                <Package className="w-3.5 h-3.5" />
+                <span>
+                  Claim Chest
+                  {gamification.pendingChests.length > 1
+                    ? ` (${gamification.pendingChests.length})`
+                    : ''}
+                </span>
+              </button>
+            )}
           </div>
 
           <div className="grid grid-cols-12 gap-4 pt-1 border-t border-[#E2E8F0]">
@@ -95,10 +162,7 @@ export function HomeView({
               <div className="flex items-center gap-1.5">
                 {WEEK_DAYS.map((day, idx) => {
                   const isToday = idx === todayIndex;
-                  const completed =
-                    profile.streakCount > 0 &&
-                    idx < todayIndex &&
-                    todayIndex - idx <= profile.streakCount;
+                  const completed = gamification?.weekActivity?.[idx] ?? false;
                   return (
                     <span
                       key={`${day}-${idx}`}
