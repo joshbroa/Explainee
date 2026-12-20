@@ -815,65 +815,119 @@ export function SettingsHubView({
                     }}
                     className="w-full accent-[#2563EB] cursor-pointer"
                   />
-                  <div className="flex items-center justify-between gap-2">
-                    <select
-                      value={bootstrap.settings.ttsVoiceId}
-                      onChange={async (e) => {
-                        const updated = await updateAiVoiceSettings({
-                          ttsVoiceId: e.target.value,
-                        });
-                        onBootstrapChange(updated);
-                      }}
-                      className="h-8 px-2.5 bg-white border border-[#CBD5E1] rounded text-[12px] text-[#0F172A]"
-                    >
-                      {KOKORO_VOICES.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.label} — {v.note}
-                        </option>
-                      ))}
-                      <option value="default">System Default Voice</option>
-                    </select>
-                    <div className="flex items-center gap-2">
+                  <div className="space-y-2.5 pt-1 border-t border-[#E2E8F0]">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[12px] font-semibold text-[#0F172A]">
+                        Per-Agent Voices
+                      </span>
                       {bootstrap.settings.ttsProvider === 'builtin_kokoro' &&
                         kokoroProgress.status !== 'ready' && (
                           <button
                             type="button"
                             disabled={kokoroProgress.status === 'loading'}
                             onClick={() => void ensureKokoroReady()}
-                            className={`h-8 px-2.5 text-[11px] font-medium cursor-pointer disabled:opacity-50 ${NORDIC.secondaryBtn}`}
+                            className={`h-7 px-2.5 text-[11px] font-medium cursor-pointer disabled:opacity-50 ${NORDIC.secondaryBtn}`}
                           >
                             {kokoroProgress.status === 'loading'
                               ? `Caching ${kokoroProgress.percent}%`
                               : 'Preload Kokoro-82M'}
                           </button>
                         )}
-                      <button
-                        type="button"
-                        disabled={
-                          bootstrap.settings.ttsProvider === 'builtin_kokoro' &&
-                          (kokoroProgress.status === 'loading' ||
-                            kokoroProgress.status === 'synthesizing')
-                        }
-                        onClick={() =>
-                          void speakNarration(
-                            'Explainee neural narration is calibrated and ready for your next lesson.',
-                            bootstrap.settings,
-                          )
-                        }
-                        className={`h-8 px-3 inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer disabled:opacity-60 ${NORDIC.primaryBtn}`}
-                      >
-                        <Volume2 className="w-3.5 h-3.5" />
-                        <span>
-                          {bootstrap.settings.ttsProvider === 'builtin_kokoro' &&
-                          kokoroProgress.status === 'loading'
-                            ? `Loading (${kokoroProgress.percent}%)`
-                            : bootstrap.settings.ttsProvider === 'builtin_kokoro' &&
-                                kokoroProgress.status === 'synthesizing'
-                              ? 'Synthesizing...'
-                              : 'Preview Voice'}
-                        </span>
-                      </button>
                     </div>
+
+                    {(
+                      [
+                        {
+                          role: 'narrator' as const,
+                          label: 'Slide Narrator',
+                          sample:
+                            'Welcome to Explainee. Today we will walk through the core mechanism step by step.',
+                          value: bootstrap.settings.ttsVoiceId,
+                          onChange: async (voiceId: string) => {
+                            const updated = await updateAiVoiceSettings({ ttsVoiceId: voiceId });
+                            onBootstrapChange(updated);
+                          },
+                        },
+                        {
+                          role: 'student' as const,
+                          label: 'Student Agent',
+                          sample:
+                            'Wait, I am a bit stuck on this problem — could you walk me through how the forces balance?',
+                          value: aiConfig.studentTtsVoiceId,
+                          onChange: async (voiceId: string) => {
+                            await persistAiConfig({ ...aiConfig, studentTtsVoiceId: voiceId });
+                          },
+                        },
+                        {
+                          role: 'mentor' as const,
+                          label: 'Teaching Mentor',
+                          sample:
+                            'Good thinking. Consider which physical quantities change first before writing the relationship.',
+                          value: aiConfig.mentorTtsVoiceId,
+                          onChange: async (voiceId: string) => {
+                            await persistAiConfig({ ...aiConfig, mentorTtsVoiceId: voiceId });
+                          },
+                        },
+                        {
+                          role: 'review' as const,
+                          label: 'Rating & Marking Review',
+                          sample:
+                            'Great explanation. Both mark scheme points were earned cleanly with clear reasoning.',
+                          value: aiConfig.reviewTtsVoiceId,
+                          onChange: async (voiceId: string) => {
+                            await persistAiConfig({ ...aiConfig, reviewTtsVoiceId: voiceId });
+                          },
+                        },
+                      ] as const
+                    ).map((row) => (
+                      <div
+                        key={row.role}
+                        className="flex items-center justify-between gap-2.5"
+                      >
+                        <span className="text-[12px] text-[#334155] w-40 shrink-0 font-medium">
+                          {row.label}
+                        </span>
+                        <select
+                          value={row.value}
+                          onChange={(e) => void row.onChange(e.target.value)}
+                          className="flex-1 min-w-0 h-8 px-2.5 bg-white border border-[#CBD5E1] rounded text-[12px] text-[#0F172A]"
+                        >
+                          {KOKORO_VOICES.map((v) => (
+                            <option key={v.id} value={v.id}>
+                              {v.label} — {v.note}
+                            </option>
+                          ))}
+                          <option value="default">System Default Voice</option>
+                        </select>
+                        <button
+                          type="button"
+                          disabled={
+                            bootstrap.settings.ttsProvider === 'builtin_kokoro' &&
+                            (kokoroProgress.status === 'loading' ||
+                              kokoroProgress.status === 'synthesizing')
+                          }
+                          onClick={() =>
+                            void speakNarration(row.sample, bootstrap.settings, undefined, {
+                              role: row.role,
+                              voiceIdOverride: row.value,
+                            })
+                          }
+                          className={`h-8 px-2.5 inline-flex items-center gap-1.5 text-[11px] font-medium shrink-0 cursor-pointer disabled:opacity-60 ${NORDIC.secondaryBtn}`}
+                          title={`Preview ${row.label} voice`}
+                        >
+                          <Volume2 className="w-3.5 h-3.5" />
+                          <span>
+                            {bootstrap.settings.ttsProvider === 'builtin_kokoro' &&
+                            kokoroProgress.status === 'loading'
+                              ? `${kokoroProgress.percent}%`
+                              : bootstrap.settings.ttsProvider === 'builtin_kokoro' &&
+                                  kokoroProgress.status === 'synthesizing'
+                                ? 'Synth...'
+                                : 'Preview'}
+                          </span>
+                        </button>
+                      </div>
+                    ))}
                   </div>
                   {bootstrap.settings.ttsProvider === 'builtin_kokoro' && kokoroProgress.message && (
                     <div className="space-y-1">

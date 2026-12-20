@@ -1189,6 +1189,51 @@ interface BrowserSessionState {
 
 const BROWSER_SESSIONS_KEY = 'explainee_browser_sessions_v1';
 
+function frameBrowserStudentQuestion(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return "I'm stuck on this concept — could you walk me through how it works step by step?";
+  }
+  const lower = trimmed.toLowerCase();
+  const alreadyConv = [
+    "i'm ", 'i am ', "i don't ", 'hey', 'hi ', 'can you', 'could you', 'wait', 'help', 'quick question',
+  ].some((p) => lower.startsWith(p));
+  if (alreadyConv) return trimmed;
+  return `I'm stuck on a problem and could really use your help: ${trimmed} Can you walk me through how to solve it?`;
+}
+
+export async function ensureKokoroProxy(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<string>('ensure_kokoro_proxy');
+  } catch (err) {
+    console.warn('Kokoro local proxy unavailable:', err);
+    return null;
+  }
+}
+
+export async function cancelLessonSession(lessonId: string): Promise<LessonRecord> {
+  if (isTauriRuntime()) {
+    return invoke<LessonRecord>('cancel_lesson_session', { lessonId });
+  }
+  const sessions = readBrowserSessions();
+  Object.keys(sessions).forEach((sid) => {
+    if (sessions[sid].lessonId === lessonId && sessions[sid].status === 'active') {
+      delete sessions[sid];
+    }
+  });
+  writeBrowserSessions(sessions);
+
+  const store = readBrowserStore();
+  const lesson = store.lessons.find((l) => l.id === lessonId);
+  if (!lesson) throw new Error('Lesson not found');
+  const conceptCount = store.concepts.filter((c) => c.lessonId === lessonId).length;
+  lesson.status = conceptCount === 0 ? 'draft' : 'ready';
+  lesson.updatedAt = new Date().toISOString();
+  writeBrowserStore(store);
+  return { ...lesson, conceptCount };
+}
+
 function readBrowserSessions(): Record<string, BrowserSessionState> {
   try {
     const raw = window.localStorage.getItem(BROWSER_SESSIONS_KEY);
@@ -1285,8 +1330,10 @@ function ensureBrowserTeachSeeded(s: BrowserSessionState, concept: ConceptRecord
       conceptId: concept.id,
       channel: 'student',
       senderRole: 'student',
-      content: q.prompt,
+      content: frameBrowserStudentQuestion(q.prompt),
       hasWhiteboard: false,
+      whiteboardPreviewDataUrl: null,
+      whiteboardStrokesJson: null,
       chessRating: null,
       marksAwarded: null,
       marksTotal: totalMarks,
@@ -1306,6 +1353,8 @@ function ensureBrowserTeachSeeded(s: BrowserSessionState, concept: ConceptRecord
       senderRole: 'mentor',
       content: `Ready to teach '${concept.title}'? Explain the core mechanism clearly in your own words. Message or speak to me anytime for spoiler-free Socratic guidance.`,
       hasWhiteboard: false,
+      whiteboardPreviewDataUrl: null,
+      whiteboardStrokesJson: null,
       chessRating: null,
       marksAwarded: null,
       marksTotal: null,
@@ -1420,6 +1469,12 @@ export async function startOrResumeLessonSession(
     const c = concepts.find((item) => item.id === activeStep.conceptId);
     if (c) ensureBrowserTeachSeeded(session, c);
   }
+  const lessonObj = store.lessons.find((l) => l.id === lessonId);
+  if (lessonObj && lessonObj.status !== 'completed') {
+    lessonObj.status = 'in_progress';
+    lessonObj.updatedAt = new Date().toISOString();
+    writeBrowserStore(store);
+  }
   sessions[session.sessionId] = session;
   writeBrowserSessions(sessions);
   return toBrowserSessionView(session);
@@ -1473,6 +1528,7 @@ export async function submitTeachingReply(input: {
   conceptId: string;
   userText: string;
   whiteboardPngBase64?: string | null;
+  whiteboardStrokesJson?: string | null;
   timerGemsAvailable: number;
 }): Promise<LessonSessionView> {
   if (isTauriRuntime()) {
@@ -1482,6 +1538,7 @@ export async function submitTeachingReply(input: {
         conceptId: input.conceptId,
         userText: input.userText,
         whiteboardPngBase64: input.whiteboardPngBase64 ?? null,
+        whiteboardStrokesJson: input.whiteboardStrokesJson ?? null,
         timerGemsAvailable: input.timerGemsAvailable,
       },
     });
@@ -1498,6 +1555,7 @@ export async function submitTeachingReply(input: {
 
   const prog = session.conceptsProgress[concept.id];
   const isFirst = !prog.firstAttemptDone;
+  const wasAlreadyMastered = prog.mastered;
   const words = input.userText.trim().split(/\s+/).filter(Boolean);
   const lower = input.userText.toLowerCase();
 
@@ -1531,27 +1589,28 @@ export async function submitTeachingReply(input: {
 
   const concise = words.length >= 8 && words.length <= 55;
   const ratio = prog.firstAttemptMarks / Math.max(1, prog.totalMarks);
-  const ratingId = isFirst
-    ? prog.firstAttemptMarks >= prog.totalMarks
-      ? concise
-        ? 'brilliant'
-        : 'best'
-      : ratio >= 0.75
-        ? 'excellent'
-        : ratio >= 0.5
+  const ratingId = wasAlreadyMastered
+    ? 'good'
+    : isFirst
+      ? prog.firstAttemptMarks >= prog.totalMarks
+        ? concise
+          ? 'brilliant'
+          : 'best'
+        : ratio >= 0.75
+          ? 'excellent'
+          : ratio >= 0.5
+            ? 'good'
+            : prog.firstAttemptMarks > 0
+              ? 'inaccuracy'
+              : 'mistake'
+      : newlyCleared.length >= 2
+        ? 'great'
+        : newlyCleared.length === 1
           ? 'good'
-          : prog.firstAttemptMarks > 0
-            ? 'inaccuracy'
-            : 'mistake'
-    : newlyCleared.length >= 2
-      ? 'great'
-      : newlyCleared.length === 1
-        ? 'good'
-        : 'inaccuracy';
+          : 'inaccuracy';
 
   const remaining = Math.max(0, q.criteria.length - prog.clearedIndices.length);
-  const gemsAwarded =
-    isFirst || newlyCleared.length > 0 ? Math.max(0, input.timerGemsAvailable) : 0;
+  const gemsAwarded = isFirst ? Math.max(0, input.timerGemsAvailable) : 0;
   session.totalGemsEarned += gemsAwarded;
   session.totalXpEarned += prog.mastered ? 25 : 10;
   store.bootstrap.profile.gems += gemsAwarded;
@@ -1563,6 +1622,7 @@ export async function submitTeachingReply(input: {
     marksAwarded: prog.firstAttemptMarks,
     marksTotal: prog.totalMarks,
     isFirstAttempt: isFirst,
+    isPostMasteryFollowup: wasAlreadyMastered,
     concise: concise && prog.firstAttemptMarks >= prog.totalMarks && isFirst,
     rationale:
       remaining === 0
@@ -1579,9 +1639,11 @@ export async function submitTeachingReply(input: {
     senderRole: 'user',
     content: input.userText.trim(),
     hasWhiteboard: Boolean(input.whiteboardPngBase64),
+    whiteboardPreviewDataUrl: input.whiteboardPngBase64 ?? null,
+    whiteboardStrokesJson: input.whiteboardPngBase64 ? (input.whiteboardStrokesJson ?? null) : null,
     chessRating: ratingId,
-    marksAwarded: prog.firstAttemptMarks,
-    marksTotal: prog.totalMarks,
+    marksAwarded: wasAlreadyMastered ? null : prog.firstAttemptMarks,
+    marksTotal: wasAlreadyMastered ? null : prog.totalMarks,
     marksLabel: null,
     sourceLabel: null,
     evaluation,
@@ -1597,9 +1659,11 @@ export async function submitTeachingReply(input: {
     senderRole: 'student',
     content:
       remaining === 0
-        ? 'That clicks completely! Every part of the explanation fits together cleanly — ready to advance whenever you are.'
+        ? 'That clicks completely! Thanks for walking me through that — I am ready for the next step whenever you are.'
         : `That makes sense so far! I'm still missing ${remaining} key ${remaining === 1 ? 'piece' : 'pieces'} — what exact condition or causal link completes it?`,
     hasWhiteboard: false,
+    whiteboardPreviewDataUrl: null,
+    whiteboardStrokesJson: null,
     chessRating: null,
     marksAwarded: null,
     marksTotal: null,
@@ -1620,6 +1684,7 @@ export async function sendMentorMessage(input: {
   conceptId: string;
   userText: string;
   whiteboardPngBase64?: string | null;
+  whiteboardStrokesJson?: string | null;
 }): Promise<LessonSessionView> {
   if (isTauriRuntime()) {
     return invoke<LessonSessionView>('send_mentor_message', {
@@ -1628,6 +1693,7 @@ export async function sendMentorMessage(input: {
         conceptId: input.conceptId,
         userText: input.userText,
         whiteboardPngBase64: input.whiteboardPngBase64 ?? null,
+        whiteboardStrokesJson: input.whiteboardStrokesJson ?? null,
       },
     });
   }
@@ -1644,6 +1710,8 @@ export async function sendMentorMessage(input: {
     senderRole: 'user',
     content: input.userText.trim(),
     hasWhiteboard: Boolean(input.whiteboardPngBase64),
+    whiteboardPreviewDataUrl: input.whiteboardPngBase64 ?? null,
+    whiteboardStrokesJson: input.whiteboardPngBase64 ? (input.whiteboardStrokesJson ?? null) : null,
     chessRating: null,
     marksAwarded: null,
     marksTotal: null,
@@ -1692,6 +1760,8 @@ export async function sendMentorMessage(input: {
     senderRole: 'mentor',
     content: mentorReply,
     hasWhiteboard: false,
+    whiteboardPreviewDataUrl: null,
+    whiteboardStrokesJson: null,
     chessRating: null,
     marksAwarded: null,
     marksTotal: null,

@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
+import { AnimatePresence, motion } from 'motion/react';
 import { ArrowLeft, Award, CheckCircle2, Gem, Sparkles, X } from 'lucide-react';
 import { sfx } from '../audio/sfx';
 import { stopSpeaking } from '../audio/voice';
 import {
+  PendingStudentMessage,
   StudentChatPane,
   TIMER_STAGES,
   TimerStageId,
@@ -24,9 +26,19 @@ import {
   AppSettings,
   BootstrapState,
   LessonSessionView,
+  SessionMessageDto,
   UserProfile,
 } from '../types/domain';
 import { LessonLearningView } from './LessonLearningView';
+
+interface FlyingGemBurst {
+  id: number;
+  amount: number;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+}
 
 interface LessonRunnerViewProps {
   session: LessonSessionView;
@@ -49,32 +61,44 @@ export function LessonRunnerView({
 }: LessonRunnerViewProps) {
   const [swappedFocus, setSwappedFocus] = useState(false);
   const [strokes, setStrokes] = useState<WhiteboardStroke[]>([]);
+  const [boardNotice, setBoardNotice] = useState<string | null>(null);
   const [sendingStudent, setSendingStudent] = useState(false);
   const [sendingMentor, setSendingMentor] = useState(false);
+  const [pendingStudentMsg, setPendingStudentMsg] = useState<PendingStudentMessage | null>(null);
+  const [pendingMentorText, setPendingMentorText] = useState<string | null>(null);
   const [providerError, setProviderError] = useState<string | null>(null);
+  const [flyingGems, setFlyingGems] = useState<FlyingGemBurst[]>([]);
 
   // Stepped Fixed-Gem Turn Timer (locked per stage until 00:00, pauses automatically while AI thinks)
   const [timerStage, setTimerStage] = useState<TimerStageId>('S1');
   const [secondsLeft, setSecondsLeft] = useState<number | null>(TIMER_STAGES.S1.durationSec);
 
   const whiteboardRef = useRef<WhiteboardHandle | null>(null);
+  const gemOriginRef = useRef<HTMLDivElement | null>(null);
 
   const activeStep = session.steps[session.currentStepIndex];
   const activeConcept = session.concepts.find((c) => c.id === activeStep?.conceptId) ?? null;
 
-  // Reset stepped timer cleanly when entering a new Teach step
+  // Reset stepped timer & board cleanly when entering a new Teach step
   useEffect(() => {
     setTimerStage('S1');
     setSecondsLeft(TIMER_STAGES.S1.durationSec);
     setStrokes([]);
+    setPendingStudentMsg(null);
+    setPendingMentorText(null);
+    setBoardNotice(null);
     stopSpeaking();
   }, [activeStep?.id]);
 
-  // Stepped countdown tick — automatically paused whenever AI is evaluating or concept is mastered
+  // Show the stepped gem timer ONLY until first-attempt gems are awarded/resolved
+  const firstAttemptDone = Boolean(session.teachSnapshot?.firstAttemptDone);
+  const showGemTimer = !firstAttemptDone && session.status !== 'completed';
+
+  // Stepped countdown tick — automatically paused whenever AI is evaluating or gems are already earned
   const timerPaused =
     activeStep?.mode !== 'teach' ||
     sendingStudent ||
-    session.status === 'completed' ||
+    !showGemTimer ||
     Boolean(session.teachSnapshot?.mastered);
 
   useEffect(() => {
@@ -98,6 +122,72 @@ export function LessonRunnerView({
     return () => window.clearInterval(interval);
   }, [timerPaused, timerStage]);
 
+  const triggerFlyingGemAnimation = useCallback(
+    (amount: number) => {
+      if (amount <= 0) return;
+      const originEl = gemOriginRef.current;
+      const targetEl = document.getElementById('header-gem-counter');
+      if (!originEl || !targetEl || settings.animationIntensity === 'minimal') {
+        sfx.play('gem_clink');
+        return;
+      }
+
+      const oRect = originEl.getBoundingClientRect();
+      const tRect = targetEl.getBoundingClientRect();
+      const burstId = Date.now() + Math.random();
+
+      setFlyingGems((prev) => [
+        ...prev,
+        {
+          id: burstId,
+          amount,
+          fromX: oRect.left + 84,
+          fromY: oRect.top + 14,
+          toX: tRect.left + tRect.width / 2,
+          toY: tRect.top + tRect.height / 2,
+        },
+      ]);
+
+      window.setTimeout(() => {
+        sfx.play('gem_clink');
+        targetEl.animate(
+          [
+            { transform: 'scale(1)' },
+            { transform: 'scale(1.28)' },
+            { transform: 'scale(1)' },
+          ],
+          { duration: 280, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+        );
+      }, 620);
+
+      window.setTimeout(() => {
+        setFlyingGems((prev) => prev.filter((g) => g.id !== burstId));
+      }, 950);
+    },
+    [settings.animationIntensity],
+  );
+
+  const handleLoadWhiteboardSnapshot = useCallback((msg: SessionMessageDto) => {
+    if (!msg.whiteboardStrokesJson) {
+      setBoardNotice('Snapshot predates editable stroke history');
+      window.setTimeout(() => setBoardNotice(null), 2600);
+      return;
+    }
+    try {
+      const parsed = JSON.parse(msg.whiteboardStrokesJson) as WhiteboardStroke[];
+      if (Array.isArray(parsed)) {
+        sfx.play('ui_click');
+        setStrokes(parsed);
+        whiteboardRef.current?.resetView();
+        setBoardNotice('Loaded snapshot onto whiteboard');
+        window.setTimeout(() => setBoardNotice(null), 2400);
+      }
+    } catch {
+      setBoardNotice('Could not restore whiteboard strokes');
+      window.setTimeout(() => setBoardNotice(null), 2400);
+    }
+  }, []);
+
   const handleAdvanceStep = useCallback(async () => {
     stopSpeaking();
     const updated = await advanceLessonStep(session.sessionId);
@@ -118,29 +208,46 @@ export function LessonRunnerView({
     }
   }, [session.sessionId, onSessionUpdate, onRefreshBootstrap, settings.animationIntensity]);
 
-  const handleSendStudentReply = async (text: string) => {
-    if (!activeConcept) return;
+  const handleSendStudentReply = async (text: string): Promise<boolean> => {
+    if (!activeConcept) return false;
+    const snapshotPng = whiteboardRef.current?.exportSnapshotPngBase64() ?? null;
+    const strokesJson = whiteboardRef.current?.exportStrokesJson() ?? null;
+    const availableGems = showGemTimer ? TIMER_STAGES[timerStage].gems : 0;
+
+    // Immediately show optimistic user message + AI thinking indicator
+    setPendingStudentMsg({ text, whiteboardPreviewDataUrl: snapshotPng });
     setSendingStudent(true);
     setProviderError(null);
-    try {
-      const snapshotPng = whiteboardRef.current?.exportSnapshotPngBase64() ?? null;
-      const availableGems = TIMER_STAGES[timerStage].gems;
+    sfx.play('ui_click');
 
+    try {
       const updated = await submitTeachingReply({
         sessionId: session.sessionId,
         conceptId: activeConcept.id,
         userText: text,
         whiteboardPngBase64: snapshotPng,
+        whiteboardStrokesJson: strokesJson,
         timerGemsAvailable: availableGems,
       });
 
+      setPendingStudentMsg(null);
       onSessionUpdate(updated);
-      await onRefreshBootstrap();
 
-      // Play appropriate Chess rating stinger (+ subtle duck squeak if Quacksworth & Brilliant!)
+      // Play appropriate Chess rating stinger + flying gem animation to top-right counter
       const lastUserMsg = [...updated.messages]
         .reverse()
         .find((m) => m.channel === 'student' && m.senderRole === 'user');
+
+      if (lastUserMsg && lastUserMsg.gemsAwarded > 0) {
+        triggerFlyingGemAnimation(lastUserMsg.gemsAwarded);
+        // Refresh bootstrap right as gems land so total pops cleanly
+        window.setTimeout(() => {
+          void onRefreshBootstrap();
+        }, 620);
+      } else {
+        await onRefreshBootstrap();
+      }
+
       if (lastUserMsg?.chessRating) {
         const rating = lastUserMsg.chessRating as ChessRatingId;
         sfx.playChessRating(
@@ -152,36 +259,46 @@ export function LessonRunnerView({
         }
       }
 
-      // Reset stepped timer for any follow-up turn & clear board only if mastered
-      if (updated.teachSnapshot?.mastered) {
+      // Clear board only when moving to mastered state (user can always reload from chat thumbnail!)
+      if (updated.teachSnapshot?.mastered && snapshotPng) {
         setStrokes([]);
-      } else {
-        setTimerStage('S1');
-        setSecondsLeft(TIMER_STAGES.S1.durationSec);
       }
+      return true;
     } catch (err) {
+      setPendingStudentMsg(null);
       setProviderError(err instanceof Error ? err.message : String(err));
+      return false;
     } finally {
       setSendingStudent(false);
     }
   };
 
-  const handleSendMentorMessage = async (text: string) => {
-    if (!activeConcept) return;
+  const handleSendMentorMessage = async (text: string): Promise<boolean> => {
+    if (!activeConcept) return false;
+    const snapshotPng = whiteboardRef.current?.exportSnapshotPngBase64() ?? null;
+    const strokesJson = whiteboardRef.current?.exportStrokesJson() ?? null;
+
+    setPendingMentorText(text);
     setSendingMentor(true);
     setProviderError(null);
+    sfx.play('ui_click');
+
     try {
-      const snapshotPng = whiteboardRef.current?.exportSnapshotPngBase64() ?? null;
       const updated = await sendMentorMessage({
         sessionId: session.sessionId,
         conceptId: activeConcept.id,
         userText: text,
         whiteboardPngBase64: snapshotPng,
+        whiteboardStrokesJson: strokesJson,
       });
+      setPendingMentorText(null);
       sfx.play('ui_click');
       onSessionUpdate(updated);
+      return true;
     } catch (err) {
+      setPendingMentorText(null);
       setProviderError(err instanceof Error ? err.message : String(err));
+      return false;
     } finally {
       setSendingMentor(false);
     }
@@ -271,9 +388,13 @@ export function LessonRunnerView({
   const chatPane = (isPrimary: boolean) => (
     <StudentChatPane
       studentAgentId={profile.activeStudentAgentId}
+      settings={settings}
       isPrimary={isPrimary}
       onSwapFocus={() => setSwappedFocus((s) => !s)}
       messages={studentMessages}
+      pendingUserMessage={pendingStudentMsg}
+      showGemTimer={showGemTimer}
+      gemOriginRef={gemOriginRef}
       timerStage={timerStage}
       secondsLeft={secondsLeft}
       sending={sendingStudent}
@@ -282,6 +403,7 @@ export function LessonRunnerView({
       isFinalStep={isFinalStep}
       onSendReply={handleSendStudentReply}
       onAdvanceStep={handleAdvanceStep}
+      onLoadWhiteboardSnapshot={handleLoadWhiteboardSnapshot}
     />
   );
 
@@ -293,13 +415,14 @@ export function LessonRunnerView({
       onSwapFocus={() => setSwappedFocus((s) => !s)}
       strokes={strokes}
       setStrokes={setStrokes}
+      statusNotice={boardNotice}
     />
   );
 
   return (
-    <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+    <div className="relative flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
       {providerError && (
-        <div className="px-4 py-1.5 bg-[#FEF2F2] border-b border-[#FECACA] text-[#CA3431] text-[12px] flex items-center justify-between gap-3 shrink-0">
+        <div className="px-4 py-1.5 bg-[#FEF2F2] border-b border-[#FECACA] text-[#CA3431] text-[12px] flex items-center justify-between gap-3 shrink-0 select-text">
           <span className="truncate font-mono-tabular">{providerError}</span>
           <button
             type="button"
@@ -326,6 +449,7 @@ export function LessonRunnerView({
               mentorAgentId={profile.activeMentorAgentId}
               snapshot={snapshot}
               messages={mentorMessages}
+              pendingUserText={pendingMentorText}
               settings={settings}
               sending={sendingMentor}
               onSendMentorMessage={handleSendMentorMessage}
@@ -333,6 +457,43 @@ export function LessonRunnerView({
           </div>
         </div>
       </div>
+
+      {/* Flying Gem Animation Layer (launches from composer straight into #header-gem-counter) */}
+      <AnimatePresence>
+        {flyingGems.map((burst) => (
+          <div
+            key={burst.id}
+            className="fixed inset-0 pointer-events-none z-50 overflow-hidden"
+          >
+            {[0, 1, 2].map((idx) => (
+              <motion.div
+                key={idx}
+                initial={{
+                  x: burst.fromX + idx * 10 - 10,
+                  y: burst.fromY,
+                  scale: 0.9,
+                  opacity: 1,
+                }}
+                animate={{
+                  x: burst.toX,
+                  y: burst.toY,
+                  scale: [1.15, 1.0, 0.55],
+                  opacity: [1, 1, 0],
+                }}
+                transition={{
+                  duration: 0.65,
+                  delay: idx * 0.06,
+                  ease: [0.22, 1, 0.36, 1],
+                }}
+                className="fixed top-0 left-0 inline-flex items-center gap-0.5 text-[#0284C7] font-mono-tabular font-bold text-[12px] drop-shadow-sm"
+              >
+                <Gem className="w-4 h-4 fill-[#38BDF8]/40" />
+                {idx === 0 && <span>+{burst.amount}</span>}
+              </motion.div>
+            ))}
+          </div>
+        ))}
+      </AnimatePresence>
     </div>
   );
 }

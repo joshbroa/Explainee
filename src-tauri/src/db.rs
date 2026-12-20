@@ -37,6 +37,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "002_default_builtin_kokoro",
         sql: include_str!("../migrations/002_default_builtin_kokoro.sql"),
     },
+    Migration {
+        version: 3,
+        name: "003_whiteboard_strokes",
+        sql: include_str!("../migrations/003_whiteboard_strokes.sql"),
+    },
 ];
 
 pub struct Database {

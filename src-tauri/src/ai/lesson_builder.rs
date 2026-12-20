@@ -187,7 +187,8 @@ pub async fn run_autonomous_lesson_builder(
 Produce a strict JSON object matching the provided JSON Schema containing ordered concepts, \
 animated step-reveal slide decks with synced TTS narration scripts and clickable references, \
 exam-style questions with explicit mark-scheme criteria (prioritizing uploaded past papers), \
-and SPOILER-FREE mentor teaching goals (never include mark-scheme formulas or answer terms in teachingGoal).";
+and SPOILER-FREE mentor teaching goals (never include mark-scheme formulas or answer terms in teachingGoal). \
+IMPORTANT FOR `questionBank[].prompt`: Write EVERY question naturally in the first-person voice of a curious fellow student asking the learner for help (e.g., \"I'm stuck on a problem — if a ball is thrown vertically upwards at 14.0 m s^-1 from ground level, how do I find the maximum height it reaches ignoring air resistance with g = 9.81 m s^-2? Can you help me?\"), NEVER as a dry imperative exam worksheet command.";
 
     let llm_resp = provider
         .complete(LlmRequest {

@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useRef, useState } from 'react';
+import { FormEvent, RefObject, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   ArrowRight,
@@ -9,11 +9,13 @@ import {
   SendHorizontal,
   Sigma,
   Timer,
+  Volume2,
   X,
 } from 'lucide-react';
 import { sfx } from '../../audio/sfx';
+import { speakNarration } from '../../audio/voice';
 import { CHESS_RATINGS, ChessRatingId, NORDIC } from '../../theme/nordic';
-import { SessionMessageDto } from '../../types/domain';
+import { AppSettings, SessionMessageDto } from '../../types/domain';
 import { AGENT_CATALOG, AgentPortrait } from '../agents/AgentPortrait';
 
 export type TimerStageId = 'S1' | 'S2' | 'S3' | 'INF';
@@ -96,26 +98,40 @@ function formatClock(sec: number | null): string {
   return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
 }
 
+export interface PendingStudentMessage {
+  text: string;
+  whiteboardPreviewDataUrl: string | null;
+}
+
 interface StudentChatPaneProps {
   studentAgentId: string;
+  settings: AppSettings;
   isPrimary: boolean;
   onSwapFocus: () => void;
   messages: SessionMessageDto[];
+  pendingUserMessage: PendingStudentMessage | null;
+  showGemTimer: boolean;
+  gemOriginRef: RefObject<HTMLDivElement | null>;
   timerStage: TimerStageId;
   secondsLeft: number | null;
   sending: boolean;
   boardEdited: boolean;
   conceptMastered: boolean;
   isFinalStep: boolean;
-  onSendReply: (text: string) => Promise<void>;
+  onSendReply: (text: string) => Promise<boolean>;
   onAdvanceStep: () => Promise<void>;
+  onLoadWhiteboardSnapshot: (msg: SessionMessageDto) => void;
 }
 
 export function StudentChatPane({
   studentAgentId,
+  settings,
   isPrimary,
   onSwapFocus,
   messages,
+  pendingUserMessage,
+  showGemTimer,
+  gemOriginRef,
   timerStage,
   secondsLeft,
   sending,
@@ -124,6 +140,7 @@ export function StudentChatPane({
   isFinalStep,
   onSendReply,
   onAdvanceStep,
+  onLoadWhiteboardSnapshot,
 }: StudentChatPaneProps) {
   const [draft, setDraft] = useState('');
   const [inspectedMsgId, setInspectedMsgId] = useState<string | null>(null);
@@ -136,7 +153,7 @@ export function StudentChatPane({
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [messages.length]);
+  }, [messages.length, pendingUserMessage, sending]);
 
   const progressPct =
     stage.durationSec && secondsLeft !== null
@@ -148,26 +165,31 @@ export function StudentChatPane({
     const trimmed = draft.trim();
     if (!trimmed || sending) return;
     setDraft('');
-    await onSendReply(trimmed);
+    const ok = await onSendReply(trimmed);
+    if (!ok) {
+      setDraft(trimmed);
+    }
   };
 
   return (
     <section className={`flex flex-col h-full w-full overflow-hidden ${NORDIC.pane}`}>
       {/* Compact Header: Student Portrait + Name + Swap Focus */}
       <header
-        className={`h-11 px-3.5 flex items-center justify-between shrink-0 ${NORDIC.paneHeader}`}
+        className={`h-11 px-3.5 flex items-center justify-between shrink-0 select-none ${NORDIC.paneHeader}`}
       >
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="relative">
             <AgentPortrait agentId={studentAgentId} size={28} />
             <span
-              className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[#10B981] ring-2 ring-white"
-              title={sending ? 'Thinking...' : 'Listening'}
+              className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-white ${
+                sending ? 'bg-[#2563EB] animate-pulse' : 'bg-[#10B981]'
+              }`}
+              title={sending ? 'Responding...' : 'Listening'}
             />
           </div>
           <h2 className={`truncate ${NORDIC.paneHeadingClass}`}>{agent.name}</h2>
           {sending && (
-            <span className="text-[11px] text-[#2563EB] font-medium">Evaluating...</span>
+            <span className="text-[11px] text-[#2563EB] font-medium">Responding...</span>
           )}
         </div>
 
@@ -197,15 +219,15 @@ export function StudentChatPane({
         </div>
       </header>
 
-      {/* Scrollable Conversation Thread */}
+      {/* Scrollable Conversation Thread (selectable text throughout!) */}
       <div
         ref={scrollRef}
-        className="flex-1 min-h-0 overflow-y-auto px-4 py-3.5 space-y-3.5"
+        className="flex-1 min-h-0 overflow-y-auto px-4 py-3.5 space-y-3.5 select-text"
       >
         {messages.map((msg) => {
           if (msg.senderRole !== 'user') {
             return (
-              <div key={msg.id} className="flex flex-col items-start max-w-[86%]">
+              <div key={msg.id} className="flex flex-col items-start max-w-[88%]">
                 {(msg.marksLabel || msg.sourceLabel) && (
                   <div className="flex items-center gap-2.5 mb-1 pl-0.5">
                     {msg.marksLabel && (
@@ -218,10 +240,23 @@ export function StudentChatPane({
                     )}
                   </div>
                 )}
-                <div
-                  className={`px-3.5 py-2.5 text-[13px] leading-[1.5] ${NORDIC.bubbleRadiusStudent} ${NORDIC.studentBubble}`}
-                >
-                  {msg.content}
+                <div className="flex items-end gap-1.5 max-w-full">
+                  <div
+                    className={`px-3.5 py-2.5 text-[13px] leading-[1.5] select-text ${NORDIC.bubbleRadiusStudent} ${NORDIC.studentBubble}`}
+                  >
+                    {msg.content}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void speakNarration(msg.content, settings, undefined, { role: 'student' })
+                    }
+                    className="h-6 w-6 inline-flex items-center justify-center rounded text-[#94A3B8] hover:text-[#2563EB] hover:bg-[#F1F5F9] shrink-0 cursor-pointer select-none"
+                    title={`Listen to ${agent.name}`}
+                    aria-label={`Listen to ${agent.name}`}
+                  >
+                    <Volume2 className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               </div>
             );
@@ -231,21 +266,44 @@ export function StudentChatPane({
           const ratingKey = (msg.chessRating ?? 'good') as ChessRatingId;
           const ratingSpec = CHESS_RATINGS[ratingKey] ?? CHESS_RATINGS.good;
           const isOpen = inspectedMsgId === msg.id;
+          const isPostMastery = Boolean(msg.evaluation?.isPostMasteryFollowup);
 
           return (
             <div key={msg.id} className="flex flex-col items-end">
               <div className="relative max-w-[84%]">
                 <div
                   style={{ borderColor: ratingSpec.hex }}
-                  className={`px-3.5 py-2.5 border-2 text-[13px] leading-[1.5] ${NORDIC.bubbleRadiusUser} ${NORDIC.userBubbleBg}`}
+                  className={`px-3.5 py-2.5 border-2 text-[13px] leading-[1.5] select-text ${NORDIC.bubbleRadiusUser} ${NORDIC.userBubbleBg}`}
                 >
-                  {msg.content}
-                  {msg.hasWhiteboard && (
+                  <div>{msg.content}</div>
+
+                  {/* Clickable Whiteboard Snapshot Thumbnail (loads strokes back onto whiteboard!) */}
+                  {msg.hasWhiteboard && msg.whiteboardPreviewDataUrl ? (
+                    <button
+                      type="button"
+                      onClick={() => onLoadWhiteboardSnapshot(msg)}
+                      className="mt-2 block group text-left rounded-md overflow-hidden border border-[#CBD5E1] hover:border-[#2563EB] transition-colors bg-white cursor-pointer select-none"
+                      title="Click to load this drawing back onto your Whiteboard"
+                    >
+                      <img
+                        src={msg.whiteboardPreviewDataUrl}
+                        alt="Whiteboard snapshot"
+                        className="max-h-36 w-auto max-w-[260px] object-contain bg-white block"
+                      />
+                      <div className="px-2 py-1 bg-[#F8FAFC] border-t border-[#E2E8F0] flex items-center justify-between gap-2 text-[10px] font-medium text-[#475569] group-hover:text-[#2563EB]">
+                        <span className="inline-flex items-center gap-1">
+                          <PenTool className="w-2.5 h-2.5" />
+                          Whiteboard snapshot
+                        </span>
+                        <span>Click to load</span>
+                      </div>
+                    </button>
+                  ) : msg.hasWhiteboard ? (
                     <div className="mt-1.5 flex items-center gap-1 text-[10px] font-medium text-[#2563EB]">
                       <PenTool className="w-3 h-3" />
                       <span>Whiteboard snapshot included</span>
                     </div>
-                  )}
+                  ) : null}
                 </div>
 
                 {/* Anchored top-right Chess rating badge */}
@@ -256,7 +314,7 @@ export function StudentChatPane({
                     setInspectedMsgId(isOpen ? null : msg.id);
                   }}
                   style={{ backgroundColor: ratingSpec.hex }}
-                  className={`absolute -top-2.5 -right-2.5 text-[11px] font-bold text-white font-mono-tabular flex items-center justify-center shadow-sm ring-2 ring-white hover:scale-105 active:scale-95 transition-transform cursor-pointer ${NORDIC.ratingBadgeShape}`}
+                  className={`absolute -top-2.5 -right-2.5 text-[11px] font-bold text-white font-mono-tabular flex items-center justify-center shadow-sm ring-2 ring-white hover:scale-105 active:scale-95 transition-transform cursor-pointer select-none ${NORDIC.ratingBadgeShape}`}
                   title={`Inspect ${ratingSpec.label} rationale`}
                   aria-expanded={isOpen}
                 >
@@ -265,12 +323,14 @@ export function StudentChatPane({
               </div>
 
               {/* Subtle metadata row */}
-              <div className="flex items-center gap-3 mt-1 pr-1">
-                {msg.marksTotal !== null && (
+              <div className="flex items-center gap-3 mt-1 pr-1 select-none">
+                {isPostMastery ? (
+                  <span className="text-[11px] font-medium text-[#64748B]">Follow-up</span>
+                ) : msg.marksTotal !== null ? (
                   <span className="text-[11px] font-medium text-[#475569] font-mono-tabular">
                     {msg.marksAwarded ?? 0}/{msg.marksTotal} marks
                   </span>
-                )}
+                ) : null}
                 {msg.evaluation?.concise && (
                   <span className="text-[11px] font-medium text-[#0F766E]">Concise</span>
                 )}
@@ -290,35 +350,57 @@ export function StudentChatPane({
                 )}
               </div>
 
-              {/* Spoiler-safe inline rating inspection popover */}
+              {/* Spoiler-safe inline rating inspection popover (selectable + listenable!) */}
               {isOpen && msg.evaluation && (
-                <div className={`mt-2 w-full max-w-[88%] p-3 text-left ${NORDIC.popoverBg}`}>
+                <div
+                  className={`mt-2 w-full max-w-[88%] p-3 text-left select-text ${NORDIC.popoverBg}`}
+                >
                   <div className="flex items-center justify-between gap-2 mb-1.5">
                     <div className="flex items-center gap-2">
                       <span
                         style={{ backgroundColor: ratingSpec.hex }}
-                        className="px-1.5 py-0.5 rounded text-[11px] font-bold text-white font-mono-tabular leading-none"
+                        className="px-1.5 py-0.5 rounded text-[11px] font-bold text-white font-mono-tabular leading-none select-none"
                       >
                         {ratingSpec.code}
                       </span>
                       <span className="text-[12px] font-semibold text-[#0F172A]">
                         {ratingSpec.label}
                       </span>
-                      <span className="text-[11px] text-[#64748B] font-mono-tabular">
-                        {msg.evaluation.marksAwarded}/{msg.evaluation.marksTotal} marks
-                      </span>
+                      {!isPostMastery && (
+                        <span className="text-[11px] text-[#64748B] font-mono-tabular">
+                          {msg.evaluation.marksAwarded}/{msg.evaluation.marksTotal} marks
+                        </span>
+                      )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setInspectedMsgId(null)}
-                      className="p-0.5 text-[#64748B] hover:text-[#0F172A] rounded cursor-pointer"
-                      aria-label="Close rationale"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0 select-none">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const spokenText = isPostMastery
+                            ? `${ratingSpec.label}. ${msg.evaluation?.rationale ?? ''}`
+                            : `${ratingSpec.label}, ${msg.evaluation?.marksAwarded ?? 0} out of ${msg.evaluation?.marksTotal ?? 0} marks. ${msg.evaluation?.rationale ?? ''}`;
+                          void speakNarration(spokenText, settings, undefined, {
+                            role: 'review',
+                          });
+                        }}
+                        className="h-6 w-6 inline-flex items-center justify-center rounded text-[#64748B] hover:text-[#2563EB] hover:bg-[#F1F5F9] cursor-pointer"
+                        title="Listen to marking review"
+                        aria-label="Listen to marking review"
+                      >
+                        <Volume2 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setInspectedMsgId(null)}
+                        className="p-0.5 text-[#64748B] hover:text-[#0F172A] rounded cursor-pointer"
+                        aria-label="Close rationale"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
 
-                  <p className="text-[12px] text-[#334155] leading-snug mb-2">
+                  <p className="text-[12px] text-[#334155] leading-snug mb-2 select-text">
                     {msg.evaluation.rationale}
                   </p>
 
@@ -341,12 +423,12 @@ export function StudentChatPane({
                             >
                               {c.text}
                             </span>
-                            <span className="text-[10px] text-[#64748B] shrink-0">
+                            <span className="text-[10px] text-[#64748B] shrink-0 select-none">
                               Hidden until explained
                             </span>
                           </div>
                         ) : (
-                          <span className="text-[#0F172A]">{c.text}</span>
+                          <span className="text-[#0F172A] select-text">{c.text}</span>
                         )}
                       </li>
                     ))}
@@ -356,77 +438,136 @@ export function StudentChatPane({
             </div>
           );
         })}
-      </div>
 
-      {/* Composer Dock with Attached Stepped Fixed-Gem Turn Timer */}
-      <form onSubmit={(e) => void handleSubmit(e)} className={`shrink-0 ${NORDIC.composerOuter}`}>
-        <div className={`overflow-hidden transition-colors ${NORDIC.composerBox}`}>
-          {/* Stepped Timer & Fixed Gem Bar (Paused automatically while agents think) */}
-          <div
-            className={`relative h-8 px-3 flex items-center justify-between gap-3 ${NORDIC.timerBarBg}`}
-          >
-            <div className="flex items-center gap-3 shrink-0">
-              <div
-                className={`flex items-center gap-1.5 text-[12px] font-semibold font-mono-tabular ${stage.textColor}`}
-              >
-                <Timer className="w-3.5 h-3.5 shrink-0" />
-                <span>{sending ? 'Paused' : formatClock(secondsLeft)}</span>
-              </div>
-
-              <div
-                className={`flex items-center gap-1 text-[11px] font-semibold font-mono-tabular ${stage.gemColor}`}
-                title="Fixed gem reward locked while this stage timer is active"
-              >
-                <Gem className="w-3 h-3 shrink-0" />
-                <span>{stage.gemsLabel}</span>
-              </div>
+        {/* Optimistic outgoing user message shown immediately before AI finishes */}
+        {pendingUserMessage && (
+          <div className="flex flex-col items-end">
+            <div className="max-w-[84%] px-3.5 py-2.5 border-2 border-[#CBD5E1] text-[13px] leading-[1.5] bg-white text-[#0F172A] rounded-[12px] rounded-tr-[4px] select-text">
+              <div>{pendingUserMessage.text}</div>
+              {pendingUserMessage.whiteboardPreviewDataUrl && (
+                <div className="mt-2 rounded-md overflow-hidden border border-[#E2E8F0] bg-white">
+                  <img
+                    src={pendingUserMessage.whiteboardPreviewDataUrl}
+                    alt="Attached whiteboard"
+                    className="max-h-32 w-auto max-w-[240px] object-contain bg-white block"
+                  />
+                </div>
+              )}
             </div>
+            <span className="text-[10px] text-[#94A3B8] mt-1 pr-1 select-none">
+              Evaluating explanation...
+            </span>
+          </div>
+        )}
 
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div
-                className="hidden sm:flex items-center gap-1 font-mono-tabular"
-                title="Gems stay locked until 00:00, then step down to a shorter timer"
-              >
-                {TIER_PIPS.map((pip) => {
-                  const isCurrent = stage.tierIndex === pip.index;
-                  const isSpent = stage.tierIndex > pip.index;
-                  return (
-                    <span
-                      key={pip.id}
-                      className={`px-1.5 py-0.5 rounded text-[10px] leading-none transition-colors ${
-                        isCurrent
-                          ? 'bg-white text-[#0F172A] font-semibold ring-1 ring-[#CBD5E1]'
-                          : isSpent
-                            ? 'text-[#94A3B8] line-through'
-                            : 'text-[#64748B]'
-                      }`}
-                    >
-                      {pip.gems}
-                    </span>
-                  );
-                })}
-              </div>
-              <span className="text-[11px] text-[#64748B] truncate">{stage.subnote}</span>
-            </div>
-
-            <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-slate-200/90">
-              <div
-                className={`h-full transition-all duration-300 ${stage.barColor}`}
-                style={{ width: `${progressPct}%` }}
-              />
+        {/* Live AI responding indicator bubble */}
+        {sending && (
+          <div className="flex flex-col items-start max-w-[86%]">
+            <div
+              className={`px-3.5 py-2.5 text-[12px] text-[#64748B] inline-flex items-center gap-2.5 ${NORDIC.bubbleRadiusStudent} ${NORDIC.studentBubble}`}
+            >
+              <span className="inline-flex items-center gap-1">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#2563EB] animate-bounce [animation-delay:0ms]" />
+                <span className="w-1.5 h-1.5 rounded-full bg-[#2563EB] animate-bounce [animation-delay:150ms]" />
+                <span className="w-1.5 h-1.5 rounded-full bg-[#2563EB] animate-bounce [animation-delay:300ms]" />
+              </span>
+              <span>{agent.name} is thinking...</span>
             </div>
           </div>
+        )}
+      </div>
 
-          {/* Automatic Whiteboard Attachment Notice (Read-only, ZERO manual attach buttons) */}
+      {/* Composer Dock with Stepped Fixed-Gem Turn Timer (hidden cleanly once gems are earned!) */}
+      <form onSubmit={(e) => void handleSubmit(e)} className={`shrink-0 ${NORDIC.composerOuter}`}>
+        {conceptMastered && (
+          <div className="mb-2 px-3 py-1.5 rounded-md bg-[#F0FDF4] border border-[#BBF7D0] flex items-center justify-between gap-3 text-[12px]">
+            <span className="text-[#166534] font-medium">
+              Concept mastered — click {isFinalStep ? 'Complete Lesson' : 'Next Step'} when ready.
+            </span>
+            <button
+              type="button"
+              onClick={() => void onAdvanceStep()}
+              className="text-[#16A34A] hover:text-[#15803D] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+            >
+              <span>{isFinalStep ? 'Complete' : 'Continue'}</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        <div
+          ref={gemOriginRef}
+          className={`overflow-hidden transition-colors ${NORDIC.composerBox}`}
+        >
+          {/* Stepped Timer & Fixed Gem Bar — ONLY visible while first-attempt gems are still active */}
+          {showGemTimer && (
+            <div
+              className={`relative h-8 px-3 flex items-center justify-between gap-3 select-none ${NORDIC.timerBarBg}`}
+            >
+              <div className="flex items-center gap-3 shrink-0">
+                <div
+                  className={`flex items-center gap-1.5 text-[12px] font-semibold font-mono-tabular ${stage.textColor}`}
+                >
+                  <Timer className="w-3.5 h-3.5 shrink-0" />
+                  <span>{sending ? 'Paused' : formatClock(secondsLeft)}</span>
+                </div>
+
+                <div
+                  className={`flex items-center gap-1 text-[11px] font-semibold font-mono-tabular ${stage.gemColor}`}
+                  title="Fixed gem reward locked while this stage timer is active"
+                >
+                  <Gem className="w-3 h-3 shrink-0" />
+                  <span>{stage.gemsLabel}</span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className="hidden sm:flex items-center gap-1 font-mono-tabular"
+                  title="Gems stay locked until 00:00, then step down to a shorter timer"
+                >
+                  {TIER_PIPS.map((pip) => {
+                    const isCurrent = stage.tierIndex === pip.index;
+                    const isSpent = stage.tierIndex > pip.index;
+                    return (
+                      <span
+                        key={pip.id}
+                        className={`px-1.5 py-0.5 rounded text-[10px] leading-none transition-colors ${
+                          isCurrent
+                            ? 'bg-white text-[#0F172A] font-semibold ring-1 ring-[#CBD5E1]'
+                            : isSpent
+                              ? 'text-[#94A3B8] line-through'
+                              : 'text-[#64748B]'
+                        }`}
+                      >
+                        {pip.gems}
+                      </span>
+                    );
+                  })}
+                </div>
+                <span className="text-[11px] text-[#64748B] truncate">{stage.subnote}</span>
+              </div>
+
+              {/* 2px Progress Hairline */}
+              <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#E2E8F0]">
+                <div
+                  className={`h-full transition-[width] duration-700 ease-linear ${stage.barColor}`}
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Passive automatic whiteboard notice (ZERO manual attach/detach buttons) */}
           {boardEdited && (
-            <div className="px-3 pt-2 flex items-center gap-1.5 text-[11px] font-medium text-[#2563EB]">
-              <PenTool className="w-3 h-3 shrink-0" />
+            <div className="px-3 pt-1.5 flex items-center gap-1.5 text-[11px] text-[#2563EB] select-none">
+              <PenTool className="w-3 h-3" />
               <span>Whiteboard edits automatically attached</span>
             </div>
           )}
 
-          {/* Input + Actions */}
-          <div className="px-3 py-2 flex items-end gap-2">
+          {/* Input Row */}
+          <div className="px-3 py-2 flex items-end gap-2 bg-white">
             <textarea
               rows={2}
               value={draft}
@@ -437,24 +578,33 @@ export function StudentChatPane({
                   void handleSubmit();
                 }
               }}
-              placeholder={`Explain clearly to ${agent.name}...`}
-              className="flex-1 bg-transparent resize-none outline-none text-[13px] leading-snug text-[#0F172A] placeholder:text-[#94A3B8] max-h-24"
+              placeholder={
+                conceptMastered
+                  ? `Concept mastered — click Next Step, or ask ${agent.name} anything else...`
+                  : `Explain clearly to ${agent.name}...`
+              }
+              className="flex-1 min-w-0 resize-none bg-transparent outline-none text-[13px] leading-snug text-[#0F172A] placeholder:text-[#94A3B8]"
             />
+
             <div className="flex items-center gap-1.5 shrink-0 pb-0.5">
               <button
                 type="button"
-                onClick={() => setDraft((prev) => `${prev}${prev ? ' ' : ''}λ`)}
+                onClick={() => {
+                  sfx.play('ui_click');
+                  setDraft((prev) => `${prev}${prev.endsWith(' ') || !prev ? '' : ' '}λ = `);
+                }}
                 className={`h-8 w-8 inline-flex items-center justify-center cursor-pointer ${NORDIC.ghostBtn}`}
-                title="Insert symbol (λ)"
+                title="Insert physics/math symbol"
               >
                 <Sigma className="w-4 h-4" />
               </button>
+
               <button
                 type="submit"
                 disabled={!draft.trim() || sending}
-                className={`h-8 px-3.5 inline-flex items-center gap-1.5 text-[12px] font-semibold cursor-pointer disabled:opacity-40 ${NORDIC.primaryBtn}`}
+                className={`h-8 px-3.5 inline-flex items-center gap-1.5 text-[12px] font-semibold disabled:opacity-40 cursor-pointer ${NORDIC.primaryBtn}`}
               >
-                <span>{sending ? 'Grading...' : 'Send'}</span>
+                <span>Send</span>
                 <SendHorizontal className="w-3.5 h-3.5" />
               </button>
             </div>

@@ -1,5 +1,6 @@
 pub mod cli_bridge;
 pub mod http_providers;
+pub mod kokoro_proxy;
 pub mod lesson_builder;
 pub mod mcp_server;
 pub mod mock_provider;
@@ -92,11 +93,17 @@ pub struct AiProviderConfig {
     #[serde(default = "default_local_model")]
     pub local_model: String,
 
-    // Voice endpoints (optional sidecars)
+    // Voice endpoints (optional sidecars) & per-role voices
     #[serde(default = "default_local_tts_url")]
     pub local_tts_url: String,
     #[serde(default = "default_local_stt_url")]
     pub local_stt_url: String,
+    #[serde(default = "default_student_tts_voice")]
+    pub student_tts_voice_id: String,
+    #[serde(default = "default_mentor_tts_voice")]
+    pub mentor_tts_voice_id: String,
+    #[serde(default = "default_review_tts_voice")]
+    pub review_tts_voice_id: String,
 }
 
 fn default_claude_cmd() -> String {
@@ -129,6 +136,15 @@ fn default_local_tts_url() -> String {
 fn default_local_stt_url() -> String {
     "http://127.0.0.1:8080/v1/audio/transcriptions".into()
 }
+fn default_student_tts_voice() -> String {
+    "am_michael".into()
+}
+fn default_mentor_tts_voice() -> String {
+    "bf_emma".into()
+}
+fn default_review_tts_voice() -> String {
+    "bf_isabella".into()
+}
 
 impl Default for AiProviderConfig {
     fn default() -> Self {
@@ -145,6 +161,9 @@ impl Default for AiProviderConfig {
             local_model: default_local_model(),
             local_tts_url: default_local_tts_url(),
             local_stt_url: default_local_stt_url(),
+            student_tts_voice_id: default_student_tts_voice(),
+            mentor_tts_voice_id: default_mentor_tts_voice(),
+            review_tts_voice_id: default_review_tts_voice(),
         }
     }
 }

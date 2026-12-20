@@ -66,6 +66,7 @@ export function TopHeader({
           </button>
 
           <button
+            id="header-gem-counter"
             type="button"
             onClick={() => navigateWithClick('shop')}
             className="flex items-center gap-1.5 text-[#0284C7] hover:opacity-80 cursor-pointer"

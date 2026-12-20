@@ -1,6 +1,8 @@
 import { synthesizeTtsAudio } from '../lib/tauri';
-import { AppSettings } from '../types/domain';
+import { AppSettings, parseAiProviderConfig } from '../types/domain';
 import { synthesizeKokoroAudioUrl } from './kokoro';
+
+export type VoiceRole = 'narrator' | 'student' | 'mentor' | 'review';
 
 let activeAudioEl: HTMLAudioElement | null = null;
 let playbackToken = 0;
@@ -24,10 +26,27 @@ export function listBrowserSpeechVoices(): SpeechSynthesisVoice[] {
   return window.speechSynthesis.getVoices();
 }
 
+export function resolveVoiceIdForRole(
+  settings: Pick<AppSettings, 'ttsVoiceId' | 'aiConfigJson'>,
+  role: VoiceRole = 'narrator',
+): string {
+  if (role === 'narrator') {
+    return settings.ttsVoiceId || 'af_bella';
+  }
+  const cfg = parseAiProviderConfig(settings.aiConfigJson);
+  if (role === 'student') return cfg.studentTtsVoiceId || 'am_michael';
+  if (role === 'mentor') return cfg.mentorTtsVoiceId || 'bf_emma';
+  if (role === 'review') return cfg.reviewTtsVoiceId || 'bf_isabella';
+  return settings.ttsVoiceId || 'af_bella';
+}
+
 export async function speakNarration(
   text: string,
-  settings: Pick<AppSettings, 'ttsProvider' | 'ttsVoiceId' | 'ttsSpeed'>,
+  settings: Pick<AppSettings, 'ttsProvider' | 'ttsVoiceId' | 'ttsSpeed'> & {
+    aiConfigJson?: string;
+  },
   onEnd?: () => void,
+  options?: { role?: VoiceRole; voiceIdOverride?: string },
 ): Promise<void> {
   stopSpeaking();
   const myToken = playbackToken;
@@ -37,12 +56,22 @@ export async function speakNarration(
     return;
   }
 
+  const resolvedVoiceId =
+    options?.voiceIdOverride ??
+    resolveVoiceIdForRole(
+      {
+        ttsVoiceId: settings.ttsVoiceId,
+        aiConfigJson: settings.aiConfigJson ?? '{}',
+      },
+      options?.role ?? 'narrator',
+    );
+
   // 1) Built-in Zero-Setup Kokoro-82M Neural TTS (Default — crisp studio quality!)
   if (settings.ttsProvider === 'builtin_kokoro') {
     try {
       const audioUrl = await synthesizeKokoroAudioUrl(
         clean,
-        settings.ttsVoiceId || 'af_bella',
+        resolvedVoiceId || 'af_bella',
         settings.ttsSpeed || 1.0,
       );
       if (myToken !== playbackToken) return;
@@ -72,7 +101,7 @@ export async function speakNarration(
       const result = await synthesizeTtsAudio({
         text: clean,
         provider: settings.ttsProvider,
-        voiceId: settings.ttsVoiceId,
+        voiceId: resolvedVoiceId,
         speed: settings.ttsSpeed,
       });
       if (myToken !== playbackToken) return;
@@ -104,9 +133,9 @@ export async function speakNarration(
   const utterance = new SpeechSynthesisUtterance(clean);
   utterance.rate = Math.max(0.75, Math.min(2.0, settings.ttsSpeed || 1.0));
   const voices = window.speechSynthesis.getVoices();
-  if (settings.ttsVoiceId && settings.ttsVoiceId !== 'default') {
+  if (resolvedVoiceId && resolvedVoiceId !== 'default') {
     const match = voices.find(
-      (v) => v.name === settings.ttsVoiceId || v.voiceURI === settings.ttsVoiceId,
+      (v) => v.name === resolvedVoiceId || v.voiceURI === resolvedVoiceId,
     );
     if (match) utterance.voice = match;
   }

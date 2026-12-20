@@ -29,7 +29,7 @@ export function AppShell({
 }: AppShellProps) {
   return (
     <div
-      className={`h-screen w-screen overflow-hidden flex select-none antialiased text-[#0F172A] ${NORDIC.shellBg}`}
+      className={`h-screen w-screen overflow-hidden flex antialiased text-[#0F172A] ${NORDIC.shellBg}`}
     >
       <NavRail
         activeSection={activeSection}

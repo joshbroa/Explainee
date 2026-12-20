@@ -18,15 +18,17 @@ interface TeachingMentorPaneProps {
   mentorAgentId: string;
   snapshot: ActiveTeachSnapshot;
   messages: SessionMessageDto[];
+  pendingUserText?: string | null;
   settings: AppSettings;
   sending: boolean;
-  onSendMentorMessage: (text: string) => Promise<void>;
+  onSendMentorMessage: (text: string) => Promise<boolean>;
 }
 
 export function TeachingMentorPane({
   mentorAgentId,
   snapshot,
   messages,
+  pendingUserText,
   settings,
   sending,
   onSendMentorMessage,
@@ -42,7 +44,7 @@ export function TeachingMentorPane({
     if (chatScrollRef.current) {
       chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
     }
-  }, [messages.length]);
+  }, [messages.length, pendingUserText, sending]);
 
   useEffect(() => {
     return () => {
@@ -80,14 +82,17 @@ export function TeachingMentorPane({
     const trimmed = draft.trim();
     if (!trimmed || sending) return;
     setDraft('');
-    await onSendMentorMessage(trimmed);
+    const ok = await onSendMentorMessage(trimmed);
+    if (!ok) {
+      setDraft(trimmed);
+    }
   };
 
   return (
     <section className={`flex flex-col h-full w-full overflow-hidden ${NORDIC.pane}`}>
       {/* Compact Header (ZERO standalone "Get Hint" buttons) */}
       <header
-        className={`h-10 px-3.5 flex items-center justify-between shrink-0 ${NORDIC.paneHeader}`}
+        className={`h-10 px-3.5 flex items-center justify-between shrink-0 select-none ${NORDIC.paneHeader}`}
       >
         <div className="flex items-center gap-2.5 min-w-0">
           <AgentPortrait agentId={mentorAgentId} size={26} />
@@ -104,7 +109,7 @@ export function TeachingMentorPane({
 
       {/* Compact Spoiler-Free Teaching Goal + 2x2 Blurred/Unlocked Mark Checklist Shelf */}
       <div className="px-3.5 py-2 bg-[#F8FAFC] border-b border-[#E2E8F0] shrink-0 space-y-2">
-        <p className="text-[12px] text-[#0F172A] leading-snug">
+        <p className="text-[12px] text-[#0F172A] leading-snug select-text">
           <span className="font-semibold text-[#475569] mr-1.5">Goal:</span>
           {snapshot.teachingGoal}
         </p>
@@ -129,7 +134,9 @@ export function TeachingMentorPane({
                 )}
 
                 {item.cleared ? (
-                  <span className="truncate text-[#0F172A] font-medium">{item.text}</span>
+                  <span className="truncate text-[#0F172A] font-medium select-text" title={item.text}>
+                    {item.text}
+                  </span>
                 ) : (
                   <span
                     aria-hidden="true"
@@ -141,7 +148,7 @@ export function TeachingMentorPane({
               </div>
 
               {!item.cleared && (
-                <span className="text-[10px] text-[#94A3B8] shrink-0 font-mono-tabular">
+                <span className="text-[10px] text-[#94A3B8] shrink-0 font-mono-tabular select-none">
                   Pt {idx + 1}
                 </span>
               )}
@@ -150,33 +157,58 @@ export function TeachingMentorPane({
         </ul>
       </div>
 
-      {/* Scrollable Direct Mentor Chat Dialogue */}
+      {/* Scrollable Direct Mentor Chat Dialogue (selectable text + optimistic pending + thinking bubble) */}
       <div
         ref={chatScrollRef}
-        className="flex-1 min-h-0 overflow-y-auto px-3.5 py-2.5 space-y-2 bg-white"
+        className="flex-1 min-h-0 overflow-y-auto px-3.5 py-2.5 space-y-2 bg-white select-text"
       >
         {messages.map((m) =>
           m.senderRole === 'mentor' ? (
             <div key={m.id} className="flex justify-start items-end gap-1.5">
-              <div className="max-w-[88%] px-3 py-1.5 text-[12px] leading-snug rounded-lg rounded-tl-[3px] bg-[#F4F7FB] text-[#0F172A] border border-[#E2E8F0]">
+              <div className="max-w-[88%] px-3 py-1.5 text-[12px] leading-snug rounded-lg rounded-tl-[3px] bg-[#F4F7FB] text-[#0F172A] border border-[#E2E8F0] select-text">
                 {m.content}
               </div>
               <button
                 type="button"
-                onClick={() => void speakNarration(m.content, settings)}
+                onClick={() =>
+                  void speakNarration(m.content, settings, undefined, { role: 'mentor' })
+                }
                 className="h-6 w-6 inline-flex items-center justify-center rounded text-[#94A3B8] hover:text-[#2563EB] hover:bg-[#F1F5F9] shrink-0 cursor-pointer"
-                title="Read aloud"
+                title={`Listen to ${mentor.name}`}
               >
                 <Volume2 className="w-3 h-3" />
               </button>
             </div>
           ) : (
             <div key={m.id} className="flex justify-end">
-              <div className="max-w-[85%] px-3 py-1.5 text-[12px] leading-snug rounded-lg rounded-tr-[3px] bg-[#EFF6FF] text-[#0F172A] border border-[#BFDBFE]">
+              <div className="max-w-[85%] px-3 py-1.5 text-[12px] leading-snug rounded-lg rounded-tr-[3px] bg-[#EFF6FF] text-[#0F172A] border border-[#BFDBFE] select-text">
                 {m.content}
               </div>
             </div>
           ),
+        )}
+
+        {/* Optimistic user message while Coach Vera is responding */}
+        {pendingUserText && (
+          <div className="flex justify-end">
+            <div className="max-w-[85%] px-3 py-1.5 text-[12px] leading-snug rounded-lg rounded-tr-[3px] bg-[#EFF6FF] text-[#0F172A] border border-[#BFDBFE] select-text">
+              {pendingUserText}
+            </div>
+          </div>
+        )}
+
+        {/* Live AI responding indicator */}
+        {sending && (
+          <div className="flex justify-start items-center gap-1.5">
+            <div className="px-3 py-1.5 text-[12px] rounded-lg rounded-tl-[3px] bg-[#F4F7FB] text-[#64748B] border border-[#E2E8F0] inline-flex items-center gap-2">
+              <span className="inline-flex items-center gap-1">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#2563EB] animate-bounce [animation-delay:0ms]" />
+                <span className="w-1.5 h-1.5 rounded-full bg-[#2563EB] animate-bounce [animation-delay:150ms]" />
+                <span className="w-1.5 h-1.5 rounded-full bg-[#2563EB] animate-bounce [animation-delay:300ms]" />
+              </span>
+              <span>{mentor.name} is thinking...</span>
+            </div>
+          </div>
         )}
       </div>
 

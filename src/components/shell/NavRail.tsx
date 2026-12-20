@@ -109,27 +109,32 @@ export function NavRail({
         })}
       </div>
 
-      {/* Bottom-anchored Settings */}
-      <button
-        type="button"
-        onClick={() => handleSelect('settings')}
-        className={`h-9 w-full flex items-center overflow-hidden transition-colors cursor-pointer ${NORDIC.navItemRadius} ${
-          activeSection === 'settings' ? NORDIC.navActive : NORDIC.navIdle
-        }`}
-        title="Settings"
-        aria-current={activeSection === 'settings' ? 'page' : undefined}
-      >
-        <span className="w-10 h-9 shrink-0 inline-flex items-center justify-center">
-          <Settings className="w-[18px] h-[18px]" />
-        </span>
-        <span
-          className={`text-[13px] whitespace-nowrap pr-2 transition-opacity duration-150 ${
-            expanded ? 'opacity-100' : 'opacity-0 pointer-events-none'
+      {/* Bottom-anchored Settings (clear divider + higher contrast for instant discovery) */}
+      <div className="pt-2 border-t border-[#E2E8F0]">
+        <button
+          type="button"
+          onClick={() => handleSelect('settings')}
+          className={`h-9 w-full flex items-center overflow-hidden transition-colors cursor-pointer ${NORDIC.navItemRadius} ${
+            activeSection === 'settings'
+              ? NORDIC.navActive
+              : 'text-[#334155] hover:bg-[#E8EEF5] hover:text-[#0F172A]'
           }`}
+          title="Settings & Preferences"
+          aria-label="Settings & Preferences"
+          aria-current={activeSection === 'settings' ? 'page' : undefined}
         >
-          Settings
-        </span>
-      </button>
+          <span className="w-10 h-9 shrink-0 inline-flex items-center justify-center">
+            <Settings className="w-[18px] h-[18px]" />
+          </span>
+          <span
+            className={`text-[13px] font-medium whitespace-nowrap pr-2 transition-opacity duration-150 ${
+              expanded ? 'opacity-100' : 'opacity-0 pointer-events-none'
+            }`}
+          >
+            Settings
+          </span>
+        </button>
+      </div>
     </aside>
   );
 }

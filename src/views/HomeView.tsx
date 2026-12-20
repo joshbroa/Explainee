@@ -9,7 +9,6 @@ import {
   Layers,
   Plus,
   Shield,
-  SlidersHorizontal,
   Volume2,
   Zap,
 } from 'lucide-react';
@@ -66,17 +65,6 @@ export function HomeView({ bootstrap, onNavigate, onOpenCourse }: HomeViewProps)
                   : `${counts.lessonsCount} lessons and ${counts.conceptsCount} concepts across ${courses.length} ${courses.length === 1 ? 'course' : 'courses'}.`}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                sfx.play('nav_switch');
-                onNavigate('settings');
-              }}
-              className={`h-8 px-3.5 inline-flex items-center gap-2 text-[12px] font-semibold shrink-0 cursor-pointer ${NORDIC.secondaryBtn}`}
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>Preferences</span>
-            </button>
           </div>
 
           <div className="grid grid-cols-12 gap-4 pt-1 border-t border-[#E2E8F0]">

@@ -75,6 +75,9 @@ export interface AiProviderConfig {
   localModel: string;
   localTtsUrl: string;
   localSttUrl: string;
+  studentTtsVoiceId: string;
+  mentorTtsVoiceId: string;
+  reviewTtsVoiceId: string;
 }
 
 export const DEFAULT_AI_PROVIDER_CONFIG: AiProviderConfig = {
@@ -90,6 +93,9 @@ export const DEFAULT_AI_PROVIDER_CONFIG: AiProviderConfig = {
   localModel: 'qwen2.5:14b',
   localTtsUrl: 'http://127.0.0.1:8880/v1/audio/speech',
   localSttUrl: 'http://127.0.0.1:8080/v1/audio/transcriptions',
+  studentTtsVoiceId: 'am_michael',
+  mentorTtsVoiceId: 'bf_emma',
+  reviewTtsVoiceId: 'bf_isabella',
 };
 
 export function parseAiProviderConfig(raw: string): AiProviderConfig {
@@ -420,6 +426,7 @@ export interface RatingEvaluation {
   marksAwarded: number;
   marksTotal: number;
   isFirstAttempt: boolean;
+  isPostMasteryFollowup?: boolean;
   concise: boolean;
   rationale: string;
   criteria: RedactedCriterion[];
@@ -433,6 +440,8 @@ export interface SessionMessageDto {
   senderRole: 'student' | 'mentor' | 'user' | 'system';
   content: string;
   hasWhiteboard: boolean;
+  whiteboardPreviewDataUrl: string | null;
+  whiteboardStrokesJson: string | null;
   chessRating: string | null;
   marksAwarded: number | null;
   marksTotal: number | null;
