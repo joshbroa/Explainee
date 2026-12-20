@@ -1,10 +1,12 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
-import { Check, Lock, Mic, MicOff, SendHorizontal, Volume2 } from 'lucide-react';
+import { Check, Lock, Mic, MicOff, SendHorizontal, Square, Volume2 } from 'lucide-react';
 import { sfx } from '../../audio/sfx';
 import {
   isWebSpeechRecognitionSupported,
-  speakNarration,
   startWebVoiceCapture,
+  subscribeVoicePlayback,
+  toggleSpeakNarration,
+  VoicePlaybackState,
 } from '../../audio/voice';
 import { NORDIC } from '../../theme/nordic';
 import {
@@ -35,10 +37,16 @@ export function TeachingMentorPane({
 }: TeachingMentorPaneProps) {
   const [draft, setDraft] = useState('');
   const [voiceActive, setVoiceActive] = useState(false);
+  const [playback, setPlayback] = useState<VoicePlaybackState>({
+    activeSourceId: null,
+    status: 'idle',
+  });
   const stopVoiceRef = useRef<(() => void) | null>(null);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
 
   const mentor = AGENT_CATALOG[mentorAgentId] ?? AGENT_CATALOG.coach_vera;
+
+  useEffect(() => subscribeVoicePlayback(setPlayback), []);
 
   useEffect(() => {
     if (chatScrollRef.current) {
@@ -168,16 +176,34 @@ export function TeachingMentorPane({
               <div className="max-w-[88%] px-3 py-1.5 text-[12px] leading-snug rounded-lg rounded-tl-[3px] bg-[#F4F7FB] text-[#0F172A] border border-[#E2E8F0] select-text">
                 {m.content}
               </div>
-              <button
-                type="button"
-                onClick={() =>
-                  void speakNarration(m.content, settings, undefined, { role: 'mentor' })
-                }
-                className="h-6 w-6 inline-flex items-center justify-center rounded text-[#94A3B8] hover:text-[#2563EB] hover:bg-[#F1F5F9] shrink-0 cursor-pointer"
-                title={`Listen to ${mentor.name}`}
-              >
-                <Volume2 className="w-3 h-3" />
-              </button>
+              {(() => {
+                const srcId = `mentor-${m.id}`;
+                const isActive =
+                  playback.activeSourceId === srcId && playback.status !== 'idle';
+                return (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void toggleSpeakNarration(srcId, m.content, settings, {
+                        role: 'mentor',
+                      })
+                    }
+                    className={`h-6 w-6 inline-flex items-center justify-center rounded shrink-0 cursor-pointer transition-colors ${
+                      isActive
+                        ? 'text-[#E11D48] bg-[#FFE4E6] hover:bg-[#FECDD3]'
+                        : 'text-[#94A3B8] hover:text-[#2563EB] hover:bg-[#F1F5F9]'
+                    }`}
+                    title={isActive ? 'Stop narration' : `Listen to ${mentor.name}`}
+                    aria-label={isActive ? 'Stop narration' : `Listen to ${mentor.name}`}
+                  >
+                    {isActive ? (
+                      <Square className="w-2.5 h-2.5 fill-current" />
+                    ) : (
+                      <Volume2 className="w-3 h-3" />
+                    )}
+                  </button>
+                );
+              })()}
             </div>
           ) : (
             <div key={m.id} className="flex justify-end">

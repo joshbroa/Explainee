@@ -1,21 +1,61 @@
 import { synthesizeTtsAudio } from '../lib/tauri';
 import { AppSettings, parseAiProviderConfig } from '../types/domain';
-import { synthesizeKokoroAudioUrl } from './kokoro';
+import {
+  cancelPendingKokoroJobs,
+  prewarmKokoroChunk,
+  synthesizeKokoroAudioUrl,
+} from './kokoro';
 
 export type VoiceRole = 'narrator' | 'student' | 'mentor' | 'review';
 
+export interface VoicePlaybackState {
+  activeSourceId: string | null;
+  status: 'idle' | 'loading' | 'playing';
+}
+
 let activeAudioEl: HTMLAudioElement | null = null;
 let playbackToken = 0;
+let playbackState: VoicePlaybackState = {
+  activeSourceId: null,
+  status: 'idle',
+};
+
+const playbackListeners = new Set<(s: VoicePlaybackState) => void>();
+
+function emitPlayback(next: VoicePlaybackState): void {
+  playbackState = next;
+  playbackListeners.forEach((fn) => fn(next));
+}
+
+export function getVoicePlaybackState(): VoicePlaybackState {
+  return playbackState;
+}
+
+export function subscribeVoicePlayback(
+  listener: (s: VoicePlaybackState) => void,
+): () => void {
+  playbackListeners.add(listener);
+  listener(playbackState);
+  return () => {
+    playbackListeners.delete(listener);
+  };
+}
 
 export function stopSpeaking(): void {
   playbackToken += 1;
+  cancelPendingKokoroJobs();
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     window.speechSynthesis.cancel();
   }
   if (activeAudioEl) {
+    activeAudioEl.onended = null;
+    activeAudioEl.onerror = null;
     activeAudioEl.pause();
     activeAudioEl.currentTime = 0;
     activeAudioEl = null;
+  }
+  if (playbackState.status !== 'idle' || playbackState.activeSourceId !== null) {
+    emitPlayback({ activeSourceId: null, status: 'idle' });
   }
 }
 
@@ -40,17 +80,106 @@ export function resolveVoiceIdForRole(
   return settings.ttsVoiceId || 'af_bella';
 }
 
+/**
+ * Splits long narration into natural sentence chunks (<= 210 chars each) so:
+ * 1) Kokoro-82M NEVER hits its 510-phoneme token truncation ceiling (no mid-sentence cutoffs!)
+ * 2) Sentence 1 starts playing in ~1s while sentences 2..N synthesize in parallel in the Web Worker!
+ */
+export function splitIntoSpeakableChunks(raw: string): string[] {
+  const normalized = raw.replace(/\s+/g, ' ').trim();
+  if (!normalized) return [];
+
+  const sentences = normalized
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const chunks: string[] = [];
+  const MAX_LEN = 210;
+
+  for (const sentence of sentences) {
+    if (sentence.length <= MAX_LEN) {
+      chunks.push(sentence);
+      continue;
+    }
+    // Safely split extra-long sentences on clause punctuation or word boundaries
+    const clauses = sentence.split(/(?<=[,;:\u2014-])\s+/).filter(Boolean);
+    let current = '';
+    for (const clause of clauses) {
+      if (current && current.length + 1 + clause.length > MAX_LEN) {
+        chunks.push(current.trim());
+        current = clause;
+      } else {
+        current = current ? `${current} ${clause}` : clause;
+      }
+      while (current.length > MAX_LEN) {
+        const cutAt = current.lastIndexOf(' ', MAX_LEN);
+        const splitIdx = cutAt > 40 ? cutAt : MAX_LEN;
+        chunks.push(current.slice(0, splitIdx).trim());
+        current = current.slice(splitIdx).trim();
+      }
+    }
+    if (current.trim()) chunks.push(current.trim());
+  }
+
+  return chunks;
+}
+
+function playAudioUrlOnce(url: string, myToken: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (myToken !== playbackToken) {
+      resolve(false);
+      return;
+    }
+    const audio = new Audio(url);
+    activeAudioEl = audio;
+
+    const finish = (ok: boolean) => {
+      if (activeAudioEl === audio) {
+        activeAudioEl = null;
+      }
+      audio.onended = null;
+      audio.onerror = null;
+      resolve(ok);
+    };
+
+    audio.onended = () => finish(true);
+    audio.onerror = () => finish(false);
+
+    audio.play().catch(() => finish(false));
+  });
+}
+
+export function prewarmSlideNarration(
+  text: string,
+  settings: Pick<AppSettings, 'ttsProvider' | 'ttsVoiceId' | 'ttsSpeed'> & {
+    aiConfigJson?: string;
+  },
+  role: VoiceRole = 'narrator',
+): void {
+  if (settings.ttsProvider !== 'builtin_kokoro') return;
+  const chunks = splitIntoSpeakableChunks(text);
+  if (chunks.length === 0) return;
+  const voiceId = resolveVoiceIdForRole(
+    { ttsVoiceId: settings.ttsVoiceId, aiConfigJson: settings.aiConfigJson ?? '{}' },
+    role,
+  );
+  prewarmKokoroChunk(chunks[0], voiceId, settings.ttsSpeed || 1.0);
+}
+
 export async function speakNarration(
   text: string,
   settings: Pick<AppSettings, 'ttsProvider' | 'ttsVoiceId' | 'ttsSpeed'> & {
     aiConfigJson?: string;
   },
   onEnd?: () => void,
-  options?: { role?: VoiceRole; voiceIdOverride?: string },
+  options?: { role?: VoiceRole; voiceIdOverride?: string; sourceId?: string },
 ): Promise<void> {
   stopSpeaking();
   const myToken = playbackToken;
   const clean = text.trim();
+  const sourceId = options?.sourceId ?? '__global__';
+
   if (!clean) {
     onEnd?.();
     return;
@@ -66,31 +195,45 @@ export async function speakNarration(
       options?.role ?? 'narrator',
     );
 
-  // 1) Built-in Zero-Setup Kokoro-82M Neural TTS (Default — crisp studio quality!)
+  emitPlayback({ activeSourceId: sourceId, status: 'loading' });
+
+  // 1) Built-in Zero-Setup Kokoro-82M Neural TTS (Web Worker + Sentence Pipelining!)
   if (settings.ttsProvider === 'builtin_kokoro') {
     try {
-      const audioUrl = await synthesizeKokoroAudioUrl(
-        clean,
-        resolvedVoiceId || 'af_bella',
-        settings.ttsSpeed || 1.0,
-      );
-      if (myToken !== playbackToken) return;
-      const audio = new Audio(audioUrl);
-      activeAudioEl = audio;
-      audio.onended = () => {
-        if (activeAudioEl === audio) activeAudioEl = null;
+      const chunks = splitIntoSpeakableChunks(clean);
+      const speed = settings.ttsSpeed || 1.0;
+
+      for (let i = 0; i < chunks.length; i += 1) {
+        if (myToken !== playbackToken) return;
+
+        // Kick off synthesis for the NEXT sentence while we wait/play the current sentence!
+        const currentPromise = synthesizeKokoroAudioUrl(chunks[i], resolvedVoiceId, speed);
+        if (i + 1 < chunks.length) {
+          prewarmKokoroChunk(chunks[i + 1], resolvedVoiceId, speed);
+        }
+
+        const audioUrl = await currentPromise;
+        if (myToken !== playbackToken) return;
+
+        emitPlayback({ activeSourceId: sourceId, status: 'playing' });
+        const ok = await playAudioUrlOnce(audioUrl, myToken);
+        if (!ok || myToken !== playbackToken) break;
+      }
+
+      if (myToken === playbackToken) {
+        emitPlayback({ activeSourceId: null, status: 'idle' });
         onEnd?.();
-      };
-      audio.onerror = () => {
-        if (activeAudioEl === audio) activeAudioEl = null;
-        onEnd?.();
-      };
-      await audio.play();
+      }
       return;
     } catch (err) {
-      // Do NOT silently masquerade as Kokoro using the robotic OS voice; surface the error via Kokoro status
-      console.error('Kokoro-82M playback failed:', err);
-      onEnd?.();
+      if (myToken === playbackToken) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg !== 'KOKORO_CANCELLED') {
+          console.error('Kokoro-82M playback failed:', err);
+        }
+        emitPlayback({ activeSourceId: null, status: 'idle' });
+        onEnd?.();
+      }
       return;
     }
   }
@@ -106,17 +249,15 @@ export async function speakNarration(
       });
       if (myToken !== playbackToken) return;
       if (!result.useWebSpeech && result.audioBase64) {
-        const audio = new Audio(`data:${result.mimeType};base64,${result.audioBase64}`);
-        activeAudioEl = audio;
-        audio.onended = () => {
-          if (activeAudioEl === audio) activeAudioEl = null;
+        emitPlayback({ activeSourceId: sourceId, status: 'playing' });
+        await playAudioUrlOnce(
+          `data:${result.mimeType};base64,${result.audioBase64}`,
+          myToken,
+        );
+        if (myToken === playbackToken) {
+          emitPlayback({ activeSourceId: null, status: 'idle' });
           onEnd?.();
-        };
-        audio.onerror = () => {
-          if (activeAudioEl === audio) activeAudioEl = null;
-          onEnd?.();
-        };
-        await audio.play();
+        }
         return;
       }
     } catch {
@@ -126,6 +267,7 @@ export async function speakNarration(
 
   // 3) Zero-setup OS Web Speech API fallback
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    emitPlayback({ activeSourceId: null, status: 'idle' });
     onEnd?.();
     return;
   }
@@ -139,9 +281,42 @@ export async function speakNarration(
     );
     if (match) utterance.voice = match;
   }
-  utterance.onend = () => onEnd?.();
-  utterance.onerror = () => onEnd?.();
+  emitPlayback({ activeSourceId: sourceId, status: 'playing' });
+  utterance.onend = () => {
+    if (myToken === playbackToken) {
+      emitPlayback({ activeSourceId: null, status: 'idle' });
+      onEnd?.();
+    }
+  };
+  utterance.onerror = () => {
+    if (myToken === playbackToken) {
+      emitPlayback({ activeSourceId: null, status: 'idle' });
+      onEnd?.();
+    }
+  };
   window.speechSynthesis.speak(utterance);
+}
+
+/**
+ * Click-to-play / click-again-to-stop toggle for chat bubbles, rating reviews, and previews.
+ */
+export async function toggleSpeakNarration(
+  sourceId: string,
+  text: string,
+  settings: Pick<AppSettings, 'ttsProvider' | 'ttsVoiceId' | 'ttsSpeed'> & {
+    aiConfigJson?: string;
+  },
+  options?: { role?: VoiceRole; voiceIdOverride?: string; onEnd?: () => void },
+): Promise<void> {
+  if (playbackState.activeSourceId === sourceId && playbackState.status !== 'idle') {
+    stopSpeaking();
+    return;
+  }
+  await speakNarration(text, settings, options?.onEnd, {
+    role: options?.role,
+    voiceIdOverride: options?.voiceIdOverride,
+    sourceId,
+  });
 }
 
 // ============================================================================

@@ -1,10 +1,7 @@
 /**
- * Built-In Zero-Setup Kokoro-82M Neural TTS Engine (via kokoro-js / ONNX Runtime Web).
- * - Serves ONNX Runtime Web WASM binaries locally from `/ort/` (no external CDN dependency).
- * - In Tauri desktop mode, routes HuggingFace model & voice `.bin` downloads through
- *   Explainee's local Rust disk-cached proxy (`127.0.0.1`) so WebView2 never hits CORS,
- *   redirect, or CacheStorage quota failures, and persists weights permanently in app data.
- * - Uses single-threaded WASM `q8` quantized weights for universal reliability across GPUs/CPUs.
+ * Main-thread bridge to the dedicated Kokoro-82M Web Worker.
+ * Keeps UI rendering 100% fluid (zero freezing) while caching every synthesized
+ * sentence WAV blob URL in memory for instant replays.
  */
 
 import { ensureKokoroProxy } from '../lib/tauri';
@@ -33,28 +30,40 @@ export interface KokoroLoadProgress {
   message: string;
 }
 
-type KokoroInstance = {
-  generate: (
-    text: string,
-    options?: { voice?: string; speed?: number },
-  ) => Promise<{ toBlob: () => Blob }>;
-};
+type WorkerOutMessage =
+  | {
+      type: 'progress';
+      status: KokoroLoadProgress['status'];
+      percent: number;
+      message: string;
+    }
+  | { type: 'generated'; reqId: number; buffer: ArrayBuffer; mimeType: string }
+  | { type: 'cancelled'; reqId: number }
+  | { type: 'error'; reqId: number; message: string };
 
-const HF_KOKORO_PREFIX = 'https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/';
+let worker: Worker | null = null;
+let workerInitPromise: Promise<Worker> | null = null;
+let nextReqId = 1;
 
-let kokoroInstance: KokoroInstance | null = null;
-let loadingPromise: Promise<KokoroInstance> | null = null;
-let activeProxyBase: string | null = null;
-let fetchPatchedForProxy = false;
+const pendingRequests = new Map<
+  number,
+  {
+    cacheKey: string;
+    resolve: (url: string) => void;
+    reject: (err: Error) => void;
+  }
+>();
+
+const audioBlobCache = new Map<string, string>();
+const inFlightByKey = new Map<string, Promise<string>>();
 
 let currentProgress: KokoroLoadProgress = {
   status: 'idle',
   percent: 0,
-  message: 'Built-in Kokoro-82M ready (~86 MB downloaded once & cached to local disk on first playback)',
+  message: 'Built-in Kokoro-82M ready (runs in background worker — zero UI freeze)',
 };
 
 const listeners = new Set<(p: KokoroLoadProgress) => void>();
-const audioBlobCache = new Map<string, string>();
 
 function emitProgress(next: KokoroLoadProgress): void {
   currentProgress = next;
@@ -75,120 +84,80 @@ export function subscribeKokoroProgress(
   };
 }
 
-/**
- * Rewrites ONLY Kokoro-82M HuggingFace URLs (such as kokoro-js's hardcoded voice `.bin` fetch)
- * to route through our local Rust disk-cached proxy when running inside Tauri desktop.
- */
-function installScopedKokoroFetchProxy(proxyBase: string): void {
-  activeProxyBase = proxyBase;
-  if (fetchPatchedForProxy || typeof window === 'undefined' || typeof window.fetch !== 'function') {
-    return;
-  }
-  const originalFetch = window.fetch.bind(window);
-  window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const rawUrl =
-      typeof input === 'string'
-        ? input
-        : input instanceof URL
-          ? input.href
-          : input.url;
+async function getWorker(): Promise<Worker> {
+  if (worker) return worker;
+  if (workerInitPromise) return workerInitPromise;
 
-    if (activeProxyBase && rawUrl.startsWith(HF_KOKORO_PREFIX)) {
-      const rewritten = `${activeProxyBase}/hf/${rawUrl.slice('https://huggingface.co/'.length)}`;
-      if (typeof input === 'string' || input instanceof URL) {
-        return originalFetch(rewritten, init);
-      }
-      return originalFetch(new Request(rewritten, input), init);
-    }
-    return originalFetch(input, init);
-  };
-  fetchPatchedForProxy = true;
-}
-
-export async function ensureKokoroReady(): Promise<KokoroInstance> {
-  if (kokoroInstance) return kokoroInstance;
-  if (loadingPromise) return loadingPromise;
-
-  loadingPromise = (async () => {
-    emitProgress({
-      status: 'loading',
-      percent: 5,
-      message: 'Starting local Kokoro-82M cache & loading neural engine (WASM q8)...',
+  workerInitPromise = (async () => {
+    const proxyBase = await ensureKokoroProxy();
+    const w = new Worker(new URL('./kokoro.worker.ts', import.meta.url), {
+      type: 'module',
     });
 
-    try {
-      const proxyBase = await ensureKokoroProxy();
-      if (proxyBase) {
-        installScopedKokoroFetchProxy(proxyBase);
+    w.onmessage = (event: MessageEvent<WorkerOutMessage>) => {
+      const msg = event.data;
+      if (!msg) return;
+
+      if (msg.type === 'progress') {
+        emitProgress({
+          status: msg.status,
+          percent: msg.percent,
+          message: msg.message,
+        });
+        return;
       }
 
-      // Configure HuggingFace Transformers runtime for desktop WebView2 / browser
-      const transformers = await import('@huggingface/transformers');
-      if (transformers?.env) {
-        transformers.env.allowLocalModels = false;
-        transformers.env.allowRemoteModels = true;
+      const pending = pendingRequests.get(msg.reqId);
+      if (!pending) return;
+      pendingRequests.delete(msg.reqId);
+      inFlightByKey.delete(pending.cacheKey);
 
-        // Point ONNX Runtime Web WASM binaries strictly to local `/ort/` (never external jsDelivr CDN)
-        const onnxWasm = transformers.env.backends?.onnx?.wasm;
-        if (onnxWasm && typeof window !== 'undefined') {
-          onnxWasm.wasmPaths = new URL('/ort/', window.location.origin).href;
-          onnxWasm.numThreads = 1;
-        }
-
-        if (proxyBase) {
-          // Route model downloads through Rust disk cache & disable browser CacheStorage quota limits
-          transformers.env.remoteHost = `${proxyBase}/hf/`;
-          transformers.env.useBrowserCache = false;
-        } else {
-          transformers.env.useBrowserCache = typeof caches !== 'undefined';
-        }
+      if (msg.type === 'generated') {
+        const blob = new Blob([msg.buffer], { type: msg.mimeType || 'audio/wav' });
+        const url = URL.createObjectURL(blob);
+        audioBlobCache.set(pending.cacheKey, url);
+        pending.resolve(url);
+      } else if (msg.type === 'cancelled') {
+        pending.reject(new Error('KOKORO_CANCELLED'));
+      } else if (msg.type === 'error') {
+        emitProgress({
+          status: 'error',
+          percent: 0,
+          message: `Kokoro-82M error: ${msg.message}`,
+        });
+        pending.reject(new Error(msg.message));
       }
+    };
 
-      const { KokoroTTS } = await import('kokoro-js');
-
-      const instance = (await KokoroTTS.from_pretrained(
-        'onnx-community/Kokoro-82M-v1.0-ONNX',
-        {
-          dtype: 'q8',
-          device: 'wasm',
-          progress_callback: (info: unknown) => {
-            const p = info as {
-              status?: string;
-              progress?: number;
-              file?: string;
-            };
-            if (typeof p?.progress === 'number') {
-              const pct = Math.max(5, Math.min(99, Math.round(p.progress)));
-              emitProgress({
-                status: 'loading',
-                percent: pct,
-                message: `Caching Kokoro-82M (${pct}%)${p.file ? ` · ${p.file}` : ''}`,
-              });
-            }
-          },
-        },
-      )) as unknown as KokoroInstance;
-
-      kokoroInstance = instance;
-      emitProgress({
-        status: 'ready',
-        percent: 100,
-        message: 'Built-in Kokoro-82M neural voice engine ready (cached on local disk)',
+    w.onerror = (ev) => {
+      const message = ev.message || 'Kokoro worker crashed';
+      emitProgress({ status: 'error', percent: 0, message });
+      pendingRequests.forEach((p) => {
+        inFlightByKey.delete(p.cacheKey);
+        p.reject(new Error(message));
       });
-      return instance;
-    } catch (err) {
-      loadingPromise = null;
-      const msg = err instanceof Error ? err.message : String(err);
-      emitProgress({
-        status: 'error',
-        percent: 0,
-        message: `Kokoro-82M load error: ${msg}`,
-      });
-      throw err;
-    }
+      pendingRequests.clear();
+      worker = null;
+      workerInitPromise = null;
+    };
+
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    w.postMessage({ type: 'init', proxyBase, origin });
+    worker = w;
+    return w;
   })();
 
-  return loadingPromise;
+  return workerInitPromise;
+}
+
+export async function ensureKokoroReady(): Promise<void> {
+  await getWorker();
+}
+
+export function cancelPendingKokoroJobs(): void {
+  if (worker) {
+    worker.postMessage({ type: 'cancel_pending' });
+  }
 }
 
 export async function synthesizeKokoroAudioUrl(
@@ -200,39 +169,42 @@ export async function synthesizeKokoroAudioUrl(
     ? voiceId
     : 'af_bella';
   const clampedSpeed = Math.max(0.75, Math.min(2.0, speed || 1.0));
-  const key = `${safeVoice}|${clampedSpeed.toFixed(2)}|${text.trim()}`;
+  const cleanText = text.trim();
+  const cacheKey = `${safeVoice}|${clampedSpeed.toFixed(2)}|${cleanText}`;
 
-  const cached = audioBlobCache.get(key);
+  const cached = audioBlobCache.get(cacheKey);
   if (cached) return cached;
 
-  const tts = await ensureKokoroReady();
-  emitProgress({
-    status: 'synthesizing',
-    percent: 100,
-    message: `Synthesizing Kokoro-82M (${safeVoice})...`,
-  });
+  const existingPromise = inFlightByKey.get(cacheKey);
+  if (existingPromise) return existingPromise;
 
-  try {
-    const audio = await tts.generate(text.trim(), {
-      voice: safeVoice,
-      speed: clampedSpeed,
+  const jobPromise = (async () => {
+    const w = await getWorker();
+    return new Promise<string>((resolve, reject) => {
+      const reqId = nextReqId++;
+      pendingRequests.set(reqId, { cacheKey, resolve, reject });
+      w.postMessage({
+        type: 'generate',
+        reqId,
+        text: cleanText,
+        voiceId: safeVoice,
+        speed: clampedSpeed,
+      });
     });
-    const blob = audio.toBlob();
-    const objectUrl = URL.createObjectURL(blob);
-    audioBlobCache.set(key, objectUrl);
-    emitProgress({
-      status: 'ready',
-      percent: 100,
-      message: 'Built-in Kokoro-82M neural voice engine ready (cached on local disk)',
-    });
-    return objectUrl;
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    emitProgress({
-      status: 'error',
-      percent: 0,
-      message: `Kokoro-82M synthesis error: ${msg}`,
-    });
-    throw err;
-  }
+  })();
+
+  inFlightByKey.set(cacheKey, jobPromise);
+  return jobPromise;
+}
+
+/** Fire-and-forget background pre-synthesis (e.g. next sentence or next slide) */
+export function prewarmKokoroChunk(
+  text: string,
+  voiceId: string,
+  speed: number,
+): void {
+  if (!text.trim()) return;
+  void synthesizeKokoroAudioUrl(text, voiceId, speed).catch(() => {
+    // Silent background prewarm
+  });
 }

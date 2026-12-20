@@ -16,6 +16,7 @@ use crate::db::Database;
 use crate::error::AppResult;
 use crate::lesson_engine::{
     self, LessonSessionView, SendMentorMessageInput, SubmitTeachingReplyInput,
+    SyncConceptTimerInput,
 };
 use crate::models::{
     AddContextAssetBytesInput, AddContextAssetPathInput, BootstrapState, ConceptRecord,
@@ -200,6 +201,14 @@ pub fn cancel_lesson_session(
     lesson_id: String,
 ) -> AppResult<LessonRecord> {
     lesson_engine::cancel_lesson_session(&db, &lesson_id)
+}
+
+#[tauri::command]
+pub fn sync_concept_timer(
+    db: State<'_, Arc<Database>>,
+    input: SyncConceptTimerInput,
+) -> AppResult<()> {
+    lesson_engine::sync_concept_timer(&db, input)
 }
 
 #[tauri::command]

@@ -59,6 +59,9 @@ function serveLocalOrtWasm(): Plugin {
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), serveLocalOrtWasm()],
+  worker: {
+    format: 'es',
+  },
   clearScreen: false,
   server: {
     port: 1420,

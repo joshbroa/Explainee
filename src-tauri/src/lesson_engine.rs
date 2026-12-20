@@ -39,7 +39,15 @@ pub struct QuestionItem {
     pub criteria: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+fn default_timer_stage() -> String {
+    "S1".into()
+}
+
+fn default_timer_seconds_left() -> Option<i64> {
+    Some(120)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConceptTeachProgress {
     pub question_index: usize,
@@ -48,6 +56,25 @@ pub struct ConceptTeachProgress {
     pub total_marks: i64,
     pub cleared_criteria_indices: Vec<usize>,
     pub mastered: bool,
+    #[serde(default = "default_timer_stage")]
+    pub timer_stage: String, // "S1" | "S2" | "S3" | "INF"
+    #[serde(default = "default_timer_seconds_left")]
+    pub timer_seconds_left: Option<i64>,
+}
+
+impl Default for ConceptTeachProgress {
+    fn default() -> Self {
+        Self {
+            question_index: 0,
+            first_attempt_done: false,
+            first_attempt_marks: 0,
+            total_marks: 1,
+            cleared_criteria_indices: vec![],
+            mastered: false,
+            timer_stage: default_timer_stage(),
+            timer_seconds_left: default_timer_seconds_left(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -113,6 +140,8 @@ pub struct ActiveTeachSnapshot {
     pub marks_total: i64,
     pub first_attempt_done: bool,
     pub mastered: bool,
+    pub timer_stage: String,
+    pub timer_seconds_left: Option<i64>,
     pub criteria: Vec<RedactedCriterion>,
 }
 
@@ -150,6 +179,15 @@ pub struct SendMentorMessageInput {
     pub user_text: String,
     pub whiteboard_png_base64: Option<String>,
     pub whiteboard_strokes_json: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncConceptTimerInput {
+    pub session_id: String,
+    pub concept_id: String,
+    pub timer_stage: String,
+    pub timer_seconds_left: Option<i64>,
 }
 
 // ============================================================================
@@ -257,28 +295,54 @@ pub fn build_redacted_criteria(
         .collect()
 }
 
-/// Frames raw exam-style task prompts naturally in first-person student voice
-/// so the Student asks for help instead of barking a dry worksheet command.
-fn frame_as_student_question(raw: &str) -> String {
+/// Frames dry imperative exam worksheet prompts into varied, organic peer-student questions.
+/// Already-conversational prompts (written naturally by the AI Lesson Builder or author) are returned untouched!
+fn frame_as_student_question(raw: &str, concept_id: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return "I'm stuck on this concept — could you walk me through how it works step by step?".into();
+        return "Could we walk through how this concept works together? I want to make sure I actually understand the reasoning behind it.".into();
     }
-    let lower = trimmed.to_ascii_lowercase();
-    let already_conversational = [
-        "i'm ", "i am ", "i don't ", "i keep ", "i got ", "hey", "hi ", "can you",
-        "could you", "wait", "help", "quick question", "so,", "excuse me",
-    ]
-    .iter()
-    .any(|prefix| lower.starts_with(prefix));
 
-    if already_conversational {
+    let lower = trimmed.to_ascii_lowercase();
+    // If the prompt already reads like a real person talking or asking a natural question, leave it completely untouched!
+    let looks_conversational = trimmed.ends_with('?')
+        && (lower.contains(" i ")
+            || lower.starts_with("i ")
+            || lower.starts_with("i'm ")
+            || lower.starts_with("hey")
+            || lower.starts_with("hi ")
+            || lower.starts_with("wait")
+            || lower.starts_with("so ")
+            || lower.starts_with("can you")
+            || lower.starts_with("could you")
+            || lower.starts_with("would you")
+            || lower.starts_with("why ")
+            || lower.starts_with("how ")
+            || lower.starts_with("what ")
+            || lower.starts_with("if ")
+            || lower.contains("help me")
+            || lower.contains("walk me"));
+
+    if looks_conversational {
         return trimmed.to_string();
     }
 
-    format!(
-        "I'm stuck on a problem and could really use your help: {trimmed} Can you walk me through how to solve it?"
-    )
+    // Deterministic variety hash based on concept_id + prompt so every question in a lesson has a distinct opening
+    let hash: usize = concept_id
+        .bytes()
+        .chain(trimmed.bytes())
+        .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
+
+    let variants = [
+        format!("Hey, I've been trying to work through this one and keep second-guessing myself: {trimmed} How would you tackle it?"),
+        format!("Could you talk me through how to approach this? {trimmed} I'm not totally sure which step comes first."),
+        format!("I came across this question while revising and my attempt felt shaky: {trimmed} Mind showing me the cleanest way to reason through it?"),
+        format!("Wait — looking at this scenario: {trimmed} Where should I start so I don't miss any key physics?"),
+        format!("Quick sanity check on this one before I move on: {trimmed} Can you break down your reasoning for me?"),
+        format!("This part tripped me up earlier: {trimmed} Could you explain how the pieces fit together here?"),
+    ];
+
+    variants[hash % variants.len()].clone()
 }
 
 fn normalize_rating_id(raw: &str) -> Option<&'static str> {
@@ -477,6 +541,8 @@ fn ensure_teach_step_initialized(
             total_marks,
             cleared_criteria_indices: vec![],
             mastered: false,
+            timer_stage: default_timer_stage(),
+            timer_seconds_left: default_timer_seconds_left(),
         });
 
     let existing_student_msgs = db.count_session_messages_for_concept(session_id, &concept.id, "student")?;
@@ -485,7 +551,7 @@ fn ensure_teach_step_initialized(
             "marksLabel": format!("{total_marks} marks"),
             "sourceLabel": q.source_label,
         });
-        let framed_prompt = frame_as_student_question(&q.prompt);
+        let framed_prompt = frame_as_student_question(&q.prompt, &concept.id);
         db.insert_session_message(
             session_id,
             Some(&concept.id),
@@ -779,6 +845,8 @@ pub async fn submit_teaching_reply(
             total_marks,
             cleared_criteria_indices: vec![],
             mastered: false,
+            timer_stage: default_timer_stage(),
+            timer_seconds_left: default_timer_seconds_left(),
         });
 
     let is_first_attempt = !progress.first_attempt_done;
@@ -1035,23 +1103,30 @@ Student persona context: {}\nMentor context: {}",
         criteria: redacted_criteria,
     };
 
-    // Stepped Fixed-Gem reward ONLY on the first scored attempt (gems earned -> timer hidden!)
-    let base_gems = if is_first_attempt {
-        input.timer_gems_available.max(0)
+    // Stepped Fixed-Gem reward ONLY on the first scored attempt, scaled strictly by marks earned!
+    // 0 marks earned (e.g. refusing to answer / "Nah") -> strictly 0 gems.
+    // Partial marks -> proportional integer multiplier (e.g. 2/4 marks on +30 stage -> +15 gems).
+    let mark_ratio = if total_marks > 0 && marks_awarded_this_question > 0 {
+        (marks_awarded_this_question as f64 / total_marks as f64).clamp(0.0, 1.0)
     } else {
-        0
+        0.0
     };
     let mult = if bootstrap.profile.active_boost_multiplier > 1.0 {
         bootstrap.profile.active_boost_multiplier
     } else {
         1.0
     };
-    let gems_awarded = ((base_gems as f64) * mult).round() as i64;
+    let gems_awarded = if is_first_attempt && marks_awarded_this_question > 0 {
+        let stage_gems = input.timer_gems_available.max(0) as f64;
+        (stage_gems * mark_ratio * mult).round() as i64
+    } else {
+        0
+    };
     let xp_awarded = if just_mastered {
         25
     } else if !newly_cleared.is_empty() {
         10
-    } else if is_first_attempt {
+    } else if is_first_attempt && marks_awarded_this_question > 0 {
         5
     } else {
         0
@@ -1291,14 +1366,52 @@ Mentor context: {}",
     build_session_view(db, &input.session_id)
 }
 
-/// Cancels any active/in-progress session(s) for a lesson, removing its messages & progress
-/// and resetting the lesson back to `ready` (or `draft` if it has no concepts).
+/// Persists the active stepped gem timer for a concept so navigating away to another
+/// step/screen and returning can NEVER reset the gem timer back to S1.
+pub fn sync_concept_timer(db: &Database, input: SyncConceptTimerInput) -> AppResult<()> {
+    let (_lesson_id, current_idx, _plan_json, state_json, status) =
+        db.get_lesson_session_raw(&input.session_id)?;
+    let mut state: SessionProgressState = serde_json::from_str(&state_json).unwrap_or_default();
+
+    let safe_stage = match input.timer_stage.as_str() {
+        "S1" | "S2" | "S3" | "INF" => input.timer_stage,
+        _ => "S1".into(),
+    };
+    let safe_secs = if safe_stage == "INF" {
+        None
+    } else {
+        input.timer_seconds_left.map(|s| s.clamp(0, 600))
+    };
+
+    if let Some(prog) = state.concepts.get_mut(&input.concept_id) {
+        if !prog.first_attempt_done {
+            prog.timer_stage = safe_stage;
+            prog.timer_seconds_left = safe_secs;
+            db.save_lesson_session_state(
+                &input.session_id,
+                current_idx,
+                &serde_json::to_string(&state)?,
+                &status,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Cancels any active/in-progress session(s) for a lesson, removing its messages & progress.
+/// If the lesson was previously completed in an earlier session, it stays marked `completed`!
 pub fn cancel_lesson_session(db: &Database, lesson_id: &str) -> AppResult<LessonRecord> {
-    let lesson = db.get_lesson_by_id(lesson_id)?;
+    let _lesson = db.get_lesson_by_id(lesson_id)?;
     let concepts = db.list_concepts(lesson_id)?;
-    let next_status = if concepts.is_empty() { "draft" } else { "ready" };
+    let had_completed_before = db.has_completed_session_for_lesson(lesson_id)?;
+    let next_status = if had_completed_before {
+        "completed"
+    } else if concepts.is_empty() {
+        "draft"
+    } else {
+        "ready"
+    };
     db.cancel_active_sessions_for_lesson(lesson_id, next_status)?;
-    let _ = lesson;
     db.get_lesson_by_id(lesson_id)
 }
 
@@ -1342,6 +1455,12 @@ pub fn build_session_view(db: &Database, session_id: &str) -> AppResult<LessonSe
             marks_total: total_marks,
             first_attempt_done: prog.map(|p| p.first_attempt_done).unwrap_or(false),
             mastered: prog.map(|p| p.mastered).unwrap_or(false),
+            timer_stage: prog
+                .map(|p| p.timer_stage.clone())
+                .unwrap_or_else(default_timer_stage),
+            timer_seconds_left: prog
+                .map(|p| p.timer_seconds_left)
+                .unwrap_or_else(default_timer_seconds_left),
             criteria: build_redacted_criteria(&q.criteria, &cleared),
         })
     });
@@ -1469,6 +1588,16 @@ impl Database {
             params![step_index as i64, state_json, status, now, completed_at, session_id],
         )?;
         Ok(())
+    }
+
+    pub fn has_completed_session_for_lesson(&self, lesson_id: &str) -> AppResult<bool> {
+        let conn = self.lock_conn()?;
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM lesson_sessions WHERE lesson_id = ?1 AND status = 'completed'",
+            params![lesson_id],
+            |r| r.get(0),
+        )?;
+        Ok(count > 0)
     }
 
     pub fn cancel_active_sessions_for_lesson(
@@ -1769,9 +1898,14 @@ mod tests {
             calibrate_chess_rating(Some("blunder"), 2, 4, 2, true, false, false, 20, true),
             "mistake"
         );
-        // Raw exam prompt gets framed conversationally as a student asking for help
-        let framed = frame_as_student_question("Calculate the maximum height.");
-        assert!(framed.starts_with("I'm stuck on a problem"));
+        // Raw exam prompt gets framed conversationally with varied openings per concept
+        let framed_a = frame_as_student_question("Calculate the maximum height.", "concept-a");
+        let framed_b = frame_as_student_question("Calculate the maximum height.", "concept-b");
+        assert!(framed_a.contains("Calculate the maximum height."));
+        assert_ne!(framed_a, framed_b);
+        // Already-conversational student prompt is left untouched
+        let organic = "Wait, why does momentum stay conserved even when the trolleys stick together?";
+        assert_eq!(frame_as_student_question(organic, "concept-c"), organic);
     }
 
     #[tokio::test]
@@ -1885,5 +2019,53 @@ mod tests {
         let cancelled = cancel_lesson_session(&db, &lesson.id).unwrap();
         assert_eq!(cancelled.status, "ready");
         assert!(db.find_active_lesson_session(&lesson.id).unwrap().is_none());
+
+        // 0 marks earned ("Nah") MUST earn 0 gems, and synced timer MUST persist across step switches
+        let s2 = start_or_resume_lesson_session(&db, &lesson.id, Some("teach")).unwrap();
+        sync_concept_timer(
+            &db,
+            SyncConceptTimerInput {
+                session_id: s2.session_id.clone(),
+                concept_id: concept.id.clone(),
+                timer_stage: "S2".into(),
+                timer_seconds_left: Some(42),
+            },
+        )
+        .unwrap();
+        let resumed = start_or_resume_lesson_session(&db, &lesson.id, Some("teach")).unwrap();
+        assert_eq!(resumed.teach_snapshot.as_ref().unwrap().timer_stage, "S2");
+        assert_eq!(resumed.teach_snapshot.as_ref().unwrap().timer_seconds_left, Some(42));
+
+        let refused = submit_teaching_reply(
+            &db,
+            SubmitTeachingReplyInput {
+                session_id: s2.session_id.clone(),
+                concept_id: concept.id.clone(),
+                user_text: "Nah".into(),
+                whiteboard_png_base64: None,
+                whiteboard_strokes_json: None,
+                timer_gems_available: 30,
+            },
+        )
+        .await
+        .unwrap();
+        let nah_msg = refused
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.channel == "student" && m.sender_role == "user")
+            .unwrap();
+        assert_eq!(nah_msg.marks_awarded, Some(0));
+        assert_eq!(nah_msg.gems_awarded, 0);
+
+        // Complete the lesson, then restart and cancel -> MUST remain 'completed'!
+        let done = advance_lesson_step(&db, &s2.session_id, Some(s2.steps.len() - 1)).unwrap();
+        let completed_view = advance_lesson_step(&db, &done.session_id, None).unwrap();
+        assert_eq!(completed_view.lesson.status, "completed");
+
+        let restarted = start_or_resume_lesson_session(&db, &lesson.id, Some("learn")).unwrap();
+        assert_eq!(restarted.lesson.status, "in_progress");
+        let after_cancel = cancel_lesson_session(&db, &lesson.id).unwrap();
+        assert_eq!(after_cancel.status, "completed");
     }
 }

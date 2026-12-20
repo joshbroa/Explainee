@@ -8,15 +8,21 @@ import {
   PenTool,
   SendHorizontal,
   Sigma,
+  Square,
   Timer,
   Volume2,
   X,
 } from 'lucide-react';
 import { sfx } from '../../audio/sfx';
-import { speakNarration } from '../../audio/voice';
+import {
+  subscribeVoicePlayback,
+  toggleSpeakNarration,
+  VoicePlaybackState,
+} from '../../audio/voice';
 import { CHESS_RATINGS, ChessRatingId, NORDIC } from '../../theme/nordic';
 import { AppSettings, SessionMessageDto } from '../../types/domain';
 import { AGENT_CATALOG, AgentPortrait } from '../agents/AgentPortrait';
+import { ChessRatingGlyph } from './ChessRatingGlyph';
 
 export type TimerStageId = 'S1' | 'S2' | 'S3' | 'INF';
 
@@ -144,10 +150,16 @@ export function StudentChatPane({
 }: StudentChatPaneProps) {
   const [draft, setDraft] = useState('');
   const [inspectedMsgId, setInspectedMsgId] = useState<string | null>(null);
+  const [playback, setPlayback] = useState<VoicePlaybackState>({
+    activeSourceId: null,
+    status: 'idle',
+  });
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const agent = AGENT_CATALOG[studentAgentId] ?? AGENT_CATALOG.alex;
   const stage = TIMER_STAGES[timerStage];
+
+  useEffect(() => subscribeVoicePlayback(setPlayback), []);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -246,17 +258,34 @@ export function StudentChatPane({
                   >
                     {msg.content}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void speakNarration(msg.content, settings, undefined, { role: 'student' })
-                    }
-                    className="h-6 w-6 inline-flex items-center justify-center rounded text-[#94A3B8] hover:text-[#2563EB] hover:bg-[#F1F5F9] shrink-0 cursor-pointer select-none"
-                    title={`Listen to ${agent.name}`}
-                    aria-label={`Listen to ${agent.name}`}
-                  >
-                    <Volume2 className="w-3.5 h-3.5" />
-                  </button>
+                  {(() => {
+                    const srcId = `student-${msg.id}`;
+                    const isActive =
+                      playback.activeSourceId === srcId && playback.status !== 'idle';
+                    return (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void toggleSpeakNarration(srcId, msg.content, settings, {
+                            role: 'student',
+                          })
+                        }
+                        className={`h-6 w-6 inline-flex items-center justify-center rounded shrink-0 cursor-pointer select-none transition-colors ${
+                          isActive
+                            ? 'text-[#E11D48] bg-[#FFE4E6] hover:bg-[#FECDD3]'
+                            : 'text-[#94A3B8] hover:text-[#2563EB] hover:bg-[#F1F5F9]'
+                        }`}
+                        title={isActive ? 'Stop narration' : `Listen to ${agent.name}`}
+                        aria-label={isActive ? 'Stop narration' : `Listen to ${agent.name}`}
+                      >
+                        {isActive ? (
+                          <Square className="w-2.5 h-2.5 fill-current" />
+                        ) : (
+                          <Volume2 className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    );
+                  })()}
                 </div>
               </div>
             );
@@ -318,7 +347,7 @@ export function StudentChatPane({
                   title={`Inspect ${ratingSpec.label} rationale`}
                   aria-expanded={isOpen}
                 >
-                  {ratingSpec.code}
+                  <ChessRatingGlyph ratingId={ratingKey} size="sm" />
                 </button>
               </div>
 
@@ -359,9 +388,9 @@ export function StudentChatPane({
                     <div className="flex items-center gap-2">
                       <span
                         style={{ backgroundColor: ratingSpec.hex }}
-                        className="px-1.5 py-0.5 rounded text-[11px] font-bold text-white font-mono-tabular leading-none select-none"
+                        className="px-1.5 py-0.5 rounded text-[11px] font-bold text-white font-mono-tabular leading-none select-none inline-flex items-center justify-center"
                       >
-                        {ratingSpec.code}
+                        <ChessRatingGlyph ratingId={ratingKey} size="sm" />
                       </span>
                       <span className="text-[12px] font-semibold text-[#0F172A]">
                         {ratingSpec.label}
@@ -373,22 +402,46 @@ export function StudentChatPane({
                       )}
                     </div>
                     <div className="flex items-center gap-1 shrink-0 select-none">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const spokenText = isPostMastery
-                            ? `${ratingSpec.label}. ${msg.evaluation?.rationale ?? ''}`
-                            : `${ratingSpec.label}, ${msg.evaluation?.marksAwarded ?? 0} out of ${msg.evaluation?.marksTotal ?? 0} marks. ${msg.evaluation?.rationale ?? ''}`;
-                          void speakNarration(spokenText, settings, undefined, {
-                            role: 'review',
-                          });
-                        }}
-                        className="h-6 w-6 inline-flex items-center justify-center rounded text-[#64748B] hover:text-[#2563EB] hover:bg-[#F1F5F9] cursor-pointer"
-                        title="Listen to marking review"
-                        aria-label="Listen to marking review"
-                      >
-                        <Volume2 className="w-3.5 h-3.5" />
-                      </button>
+                      {(() => {
+                        const reviewSrcId = `review-${msg.id}`;
+                        const isReviewActive =
+                          playback.activeSourceId === reviewSrcId &&
+                          playback.status !== 'idle';
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const spokenText = isPostMastery
+                                ? `${ratingSpec.label}. ${msg.evaluation?.rationale ?? ''}`
+                                : `${ratingSpec.label}, ${msg.evaluation?.marksAwarded ?? 0} out of ${msg.evaluation?.marksTotal ?? 0} marks. ${msg.evaluation?.rationale ?? ''}`;
+                              void toggleSpeakNarration(reviewSrcId, spokenText, settings, {
+                                role: 'review',
+                              });
+                            }}
+                            className={`h-6 w-6 inline-flex items-center justify-center rounded cursor-pointer transition-colors ${
+                              isReviewActive
+                                ? 'text-[#E11D48] bg-[#FFE4E6] hover:bg-[#FECDD3]'
+                                : 'text-[#64748B] hover:text-[#2563EB] hover:bg-[#F1F5F9]'
+                            }`}
+                            title={
+                              isReviewActive
+                                ? 'Stop review narration'
+                                : 'Listen to marking review'
+                            }
+                            aria-label={
+                              isReviewActive
+                                ? 'Stop review narration'
+                                : 'Listen to marking review'
+                            }
+                          >
+                            {isReviewActive ? (
+                              <Square className="w-2.5 h-2.5 fill-current" />
+                            ) : (
+                              <Volume2 className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        );
+                      })()}
                       <button
                         type="button"
                         onClick={() => setInspectedMsgId(null)}

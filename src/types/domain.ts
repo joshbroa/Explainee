@@ -460,6 +460,8 @@ export interface ActiveTeachSnapshot {
   marksTotal: number;
   firstAttemptDone: boolean;
   mastered: boolean;
+  timerStage: 'S1' | 'S2' | 'S3' | 'INF';
+  timerSecondsLeft: number | null;
   criteria: RedactedCriterion[];
 }
 

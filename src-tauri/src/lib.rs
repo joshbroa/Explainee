@@ -64,6 +64,7 @@ pub fn run() {
             commands::transcribe_stt_audio,
             commands::start_or_resume_lesson_session,
             commands::cancel_lesson_session,
+            commands::sync_concept_timer,
             commands::advance_lesson_step,
             commands::submit_teaching_reply,
             commands::send_mentor_message,

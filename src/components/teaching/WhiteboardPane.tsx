@@ -19,6 +19,8 @@ import {
   Square,
   Trash2,
   Undo2,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { sfx } from '../../audio/sfx';
 import { NORDIC } from '../../theme/nordic';
@@ -61,15 +63,19 @@ interface WhiteboardPaneProps {
 
 const WORLD_W = 800;
 const WORLD_H = 600;
+const MIN_ZOOM = 0.4;
+const MAX_ZOOM = 3.0;
 
 function getViewportTransform(
   width: number,
   height: number,
   panX: number,
   panY: number,
+  zoom: number,
 ) {
   // Uniform isotropic scale (identical on X and Y) so expanding/swapping NEVER stretches drawings
-  const scale = Math.max(0.1, Math.min(width / WORLD_W, height / WORLD_H));
+  const baseScale = Math.max(0.1, Math.min(width / WORLD_W, height / WORLD_H));
+  const scale = baseScale * zoom;
   const offsetX = (width - WORLD_W * scale) / 2 + panX;
   const offsetY = (height - WORLD_H * scale) / 2 + panY;
   return { scale, offsetX, offsetY };
@@ -151,6 +157,7 @@ export const WhiteboardPane = forwardRef<WhiteboardHandle, WhiteboardPaneProps>(
     const [inkColor, setInkColor] = useState(INK_SWATCHES[0].hex);
     const [canvasSize, setCanvasSize] = useState({ width: 520, height: 320 });
     const [pan, setPan] = useState({ x: 0, y: 0 });
+    const [zoom, setZoom] = useState(1);
     const [spaceHeld, setSpaceHeld] = useState(false);
     const [isPanning, setIsPanning] = useState(false);
 
@@ -264,12 +271,13 @@ export const WhiteboardPane = forwardRef<WhiteboardHandle, WhiteboardPaneProps>(
         },
         resetView: () => {
           setPan({ x: 0, y: 0 });
+          setZoom(1);
         },
       }),
       [strokes],
     );
 
-    // Clean spoiler-free Nordic dotted whiteboard grid that pans with the canvas
+    // Clean spoiler-free Nordic dotted whiteboard grid that pans & scales with zoom
     const renderBackdrop = useCallback(
       (
         ctx: CanvasRenderingContext2D,
@@ -277,13 +285,14 @@ export const WhiteboardPane = forwardRef<WhiteboardHandle, WhiteboardPaneProps>(
         height: number,
         panX: number,
         panY: number,
+        z: number,
       ) => {
         ctx.clearRect(0, 0, width, height);
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(0, 0, width, height);
 
         ctx.fillStyle = 'rgba(148, 163, 184, 0.30)';
-        const spacing = 20;
+        const spacing = Math.max(10, Math.min(48, 20 * z));
         const startX = ((panX % spacing) + spacing) % spacing;
         const startY = ((panY % spacing) + spacing) % spacing;
         for (let x = startX; x < width; x += spacing) {
@@ -305,6 +314,7 @@ export const WhiteboardPane = forwardRef<WhiteboardHandle, WhiteboardPaneProps>(
         list: WhiteboardStroke[],
         panX: number,
         panY: number,
+        z: number,
       ) => {
         ctx.clearRect(0, 0, width, height);
         const { scale, offsetX, offsetY } = getViewportTransform(
@@ -312,6 +322,7 @@ export const WhiteboardPane = forwardRef<WhiteboardHandle, WhiteboardPaneProps>(
           height,
           panX,
           panY,
+          z,
         );
         drawStrokeList(ctx, list, scale, offsetX, offsetY);
       },
@@ -348,15 +359,46 @@ export const WhiteboardPane = forwardRef<WhiteboardHandle, WhiteboardPaneProps>(
       const bgCtx = bgCanvasRef.current?.getContext('2d');
       if (bgCtx) {
         bgCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        renderBackdrop(bgCtx, width, height, pan.x, pan.y);
+        renderBackdrop(bgCtx, width, height, pan.x, pan.y, zoom);
       }
 
       const drawCtx = drawCanvasRef.current?.getContext('2d');
       if (drawCtx) {
         drawCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        renderStrokes(drawCtx, width, height, strokes, pan.x, pan.y);
+        renderStrokes(drawCtx, width, height, strokes, pan.x, pan.y, zoom);
       }
-    }, [canvasSize, strokes, pan, renderBackdrop, renderStrokes]);
+    }, [canvasSize, strokes, pan, zoom, renderBackdrop, renderStrokes]);
+
+    const applyZoomAtPoint = useCallback(
+      (nextZoomRaw: number, focusX: number, focusY: number) => {
+        const clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, nextZoomRaw));
+        const { width, height } = canvasSize;
+        const oldT = getViewportTransform(width, height, pan.x, pan.y, zoom);
+        const worldX = (focusX - oldT.offsetX) / oldT.scale;
+        const worldY = (focusY - oldT.offsetY) / oldT.scale;
+
+        const baseScale = Math.max(0.1, Math.min(width / WORLD_W, height / WORLD_H));
+        const newScale = baseScale * clamped;
+        const centeredX = (width - WORLD_W * newScale) / 2;
+        const centeredY = (height - WORLD_H * newScale) / 2;
+
+        setZoom(clamped);
+        setPan({
+          x: focusX - worldX * newScale - centeredX,
+          y: focusY - worldY * newScale - centeredY,
+        });
+      },
+      [canvasSize, pan.x, pan.y, zoom],
+    );
+
+    const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+      e.preventDefault();
+      const rect = e.currentTarget.getBoundingClientRect();
+      const focusX = e.clientX - rect.left;
+      const focusY = e.clientY - rect.top;
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      applyZoomAtPoint(zoom * factor, focusX, focusY);
+    };
 
     const getClientCoords = (
       e: MouseEvent<HTMLCanvasElement> | TouchEvent<HTMLCanvasElement>,
@@ -380,6 +422,7 @@ export const WhiteboardPane = forwardRef<WhiteboardHandle, WhiteboardPaneProps>(
         rect.height,
         pan.x,
         pan.y,
+        zoom,
       );
       return {
         x: (coords.clientX - rect.left - offsetX) / scale,
@@ -420,7 +463,15 @@ export const WhiteboardPane = forwardRef<WhiteboardHandle, WhiteboardPaneProps>(
       currentStrokeRef.current = next;
       const ctx = drawCanvasRef.current?.getContext('2d');
       if (ctx) {
-        renderStrokes(ctx, canvasSize.width, canvasSize.height, [...strokes, next], pan.x, pan.y);
+        renderStrokes(
+          ctx,
+          canvasSize.width,
+          canvasSize.height,
+          [...strokes, next],
+          pan.x,
+          pan.y,
+          zoom,
+        );
       }
     };
 
@@ -456,6 +507,7 @@ export const WhiteboardPane = forwardRef<WhiteboardHandle, WhiteboardPaneProps>(
           [...strokes, currentStrokeRef.current],
           pan.x,
           pan.y,
+          zoom,
         );
       }
     };
@@ -474,7 +526,8 @@ export const WhiteboardPane = forwardRef<WhiteboardHandle, WhiteboardPaneProps>(
       setStrokes((prev) => [...prev, finished]);
     };
 
-    const isPanned = Math.abs(pan.x) > 1 || Math.abs(pan.y) > 1;
+    const isViewModified =
+      Math.abs(pan.x) > 1 || Math.abs(pan.y) > 1 || Math.abs(zoom - 1) > 0.01;
     const cursorClass =
       tool === 'pan' || spaceHeld
         ? isPanning
@@ -539,6 +592,7 @@ export const WhiteboardPane = forwardRef<WhiteboardHandle, WhiteboardPaneProps>(
             onMouseMove={handleMove}
             onMouseUp={handleEnd}
             onMouseLeave={handleEnd}
+            onWheel={handleWheel}
             onTouchStart={handleStart}
             onTouchMove={handleMove}
             onTouchEnd={handleEnd}
@@ -549,11 +603,11 @@ export const WhiteboardPane = forwardRef<WhiteboardHandle, WhiteboardPaneProps>(
           />
         </div>
 
-        {/* Docked Bottom Toolbar (ZERO manual attach/detach buttons; includes Pan tool) */}
+        {/* Docked Bottom Toolbar (ZERO manual attach/detach buttons; includes Pan & Zoom controls) */}
         <div
-          className={`h-10 px-3 flex items-center justify-between gap-2 shrink-0 select-none ${NORDIC.toolbarSurface}`}
+          className={`h-10 px-2.5 flex items-center justify-between gap-1.5 shrink-0 select-none overflow-x-auto ${NORDIC.toolbarSurface}`}
         >
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-0.5 shrink-0">
             {(
               [
                 { id: 'pen', icon: Pencil, title: 'Pen' },
@@ -586,7 +640,7 @@ export const WhiteboardPane = forwardRef<WhiteboardHandle, WhiteboardPaneProps>(
 
             <div className="w-[1px] h-4 bg-[#E2E8F0] mx-1" />
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1">
               {INK_SWATCHES.map((swatch) => {
                 const selected = inkColor === swatch.hex && tool !== 'eraser' && tool !== 'pan';
                 return (
@@ -598,7 +652,7 @@ export const WhiteboardPane = forwardRef<WhiteboardHandle, WhiteboardPaneProps>(
                       setInkColor(swatch.hex);
                       if (tool === 'eraser' || tool === 'pan') setTool('pen');
                     }}
-                    className={`w-4 h-4 rounded-full transition-transform cursor-pointer ${
+                    className={`w-3.5 h-3.5 rounded-full transition-transform cursor-pointer ${
                       selected
                         ? 'ring-2 ring-offset-1 ring-[#0F172A] scale-110'
                         : 'hover:scale-110'
@@ -632,6 +686,7 @@ export const WhiteboardPane = forwardRef<WhiteboardHandle, WhiteboardPaneProps>(
                 sfx.play('ui_click');
                 setStrokes([]);
                 setPan({ x: 0, y: 0 });
+                setZoom(1);
               }}
               className={`h-7 w-7 inline-flex items-center justify-center disabled:opacity-35 cursor-pointer ${NORDIC.ghostBtn}`}
               title="Clear board"
@@ -639,30 +694,78 @@ export const WhiteboardPane = forwardRef<WhiteboardHandle, WhiteboardPaneProps>(
               <Trash2 className="w-3.5 h-3.5" />
             </button>
 
-            {isPanned && (
+            <div className="w-[1px] h-4 bg-[#E2E8F0] mx-1" />
+
+            <button
+              type="button"
+              disabled={zoom <= MIN_ZOOM + 0.01}
+              onClick={() => {
+                sfx.play('ui_click');
+                applyZoomAtPoint(
+                  zoom / 1.25,
+                  canvasSize.width / 2,
+                  canvasSize.height / 2,
+                );
+              }}
+              className={`h-7 w-7 inline-flex items-center justify-center disabled:opacity-35 cursor-pointer ${NORDIC.ghostBtn}`}
+              title="Zoom out (or scroll wheel down)"
+              aria-label="Zoom out"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+
+            <span
+              className="text-[10px] font-mono-tabular text-[#475569] min-w-[32px] text-center"
+              title="Whiteboard zoom level"
+            >
+              {Math.round(zoom * 100)}%
+            </span>
+
+            <button
+              type="button"
+              disabled={zoom >= MAX_ZOOM - 0.01}
+              onClick={() => {
+                sfx.play('ui_click');
+                applyZoomAtPoint(
+                  zoom * 1.25,
+                  canvasSize.width / 2,
+                  canvasSize.height / 2,
+                );
+              }}
+              className={`h-7 w-7 inline-flex items-center justify-center disabled:opacity-35 cursor-pointer ${NORDIC.ghostBtn}`}
+              title="Zoom in (or scroll wheel up)"
+              aria-label="Zoom in"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+
+            {isViewModified && (
               <button
                 type="button"
                 onClick={() => {
                   sfx.play('ui_click');
                   setPan({ x: 0, y: 0 });
+                  setZoom(1);
                 }}
-                className={`h-7 px-2 inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer ${NORDIC.ghostBtn}`}
-                title="Recenter whiteboard view"
+                className={`h-7 w-7 inline-flex items-center justify-center cursor-pointer ${NORDIC.ghostBtn}`}
+                title="Reset pan and zoom"
+                aria-label="Reset pan and zoom"
               >
-                <RotateCcw className="w-3 h-3" />
-                <span>Reset</span>
+                <RotateCcw className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
 
-          <span
-            className={`text-[11px] font-medium truncate ${
-              strokes.length > 0 ? 'text-[#2563EB]' : 'text-[#94A3B8]'
-            }`}
-            title="Whiteboard edits are automatically included when you send a reply"
-          >
-            {strokes.length > 0 ? 'Board included' : 'Draw to auto-include'}
-          </span>
+          {isPrimary && (
+            <span
+              className={`text-[11px] font-medium truncate ${
+                strokes.length > 0 ? 'text-[#2563EB]' : 'text-[#94A3B8]'
+              }`}
+              title="Whiteboard edits are automatically included when you send a reply"
+            >
+              {strokes.length > 0 ? 'Board included' : 'Draw to auto-include'}
+            </span>
+          )}
         </div>
       </section>
     );

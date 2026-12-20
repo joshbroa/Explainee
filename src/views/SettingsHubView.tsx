@@ -10,6 +10,7 @@ import {
   MicOff,
   RefreshCw,
   SlidersHorizontal,
+  Square,
   Terminal,
   Trash2,
   Volume2,
@@ -24,9 +25,11 @@ import {
 } from '../audio/kokoro';
 import {
   isWebSpeechRecognitionSupported,
-  speakNarration,
   startWebVoiceCapture,
   stopSpeaking,
+  subscribeVoicePlayback,
+  toggleSpeakNarration,
+  VoicePlaybackState,
 } from '../audio/voice';
 import {
   detectCliProviders,
@@ -141,6 +144,12 @@ export function SettingsHubView({
     percent: 0,
     message: '',
   });
+  const [voicePlayback, setVoicePlayback] = useState<VoicePlaybackState>({
+    activeSourceId: null,
+    status: 'idle',
+  });
+
+  useEffect(() => subscribeVoicePlayback(setVoicePlayback), []);
 
   // Learner identity
   const [nameDraft, setNameDraft] = useState(bootstrap.profile.displayName);
@@ -899,33 +908,51 @@ export function SettingsHubView({
                           ))}
                           <option value="default">System Default Voice</option>
                         </select>
-                        <button
-                          type="button"
-                          disabled={
-                            bootstrap.settings.ttsProvider === 'builtin_kokoro' &&
-                            (kokoroProgress.status === 'loading' ||
-                              kokoroProgress.status === 'synthesizing')
-                          }
-                          onClick={() =>
-                            void speakNarration(row.sample, bootstrap.settings, undefined, {
-                              role: row.role,
-                              voiceIdOverride: row.value,
-                            })
-                          }
-                          className={`h-8 px-2.5 inline-flex items-center gap-1.5 text-[11px] font-medium shrink-0 cursor-pointer disabled:opacity-60 ${NORDIC.secondaryBtn}`}
-                          title={`Preview ${row.label} voice`}
-                        >
-                          <Volume2 className="w-3.5 h-3.5" />
-                          <span>
-                            {bootstrap.settings.ttsProvider === 'builtin_kokoro' &&
-                            kokoroProgress.status === 'loading'
-                              ? `${kokoroProgress.percent}%`
-                              : bootstrap.settings.ttsProvider === 'builtin_kokoro' &&
-                                  kokoroProgress.status === 'synthesizing'
-                                ? 'Synth...'
-                                : 'Preview'}
-                          </span>
-                        </button>
+                        {(() => {
+                          const previewId = `settings-preview-${row.role}`;
+                          const isPreviewActive =
+                            voicePlayback.activeSourceId === previewId &&
+                            voicePlayback.status !== 'idle';
+                          return (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void toggleSpeakNarration(
+                                  previewId,
+                                  row.sample,
+                                  bootstrap.settings,
+                                  {
+                                    role: row.role,
+                                    voiceIdOverride: row.value,
+                                  },
+                                )
+                              }
+                              className={`h-8 px-2.5 inline-flex items-center gap-1.5 text-[11px] font-medium shrink-0 cursor-pointer ${
+                                isPreviewActive
+                                  ? 'rounded-md bg-[#E11D48] hover:bg-[#BE123C] text-white transition-colors'
+                                  : NORDIC.secondaryBtn
+                              }`}
+                              title={
+                                isPreviewActive
+                                  ? 'Stop preview'
+                                  : `Preview ${row.label} voice`
+                              }
+                            >
+                              {isPreviewActive ? (
+                                <Square className="w-3 h-3 fill-current" />
+                              ) : (
+                                <Volume2 className="w-3.5 h-3.5" />
+                              )}
+                              <span>
+                                {isPreviewActive
+                                  ? voicePlayback.status === 'loading'
+                                    ? 'Stop (Loading...)'
+                                    : 'Stop'
+                                  : 'Preview'}
+                              </span>
+                            </button>
+                          );
+                        })()}
                       </div>
                     ))}
                   </div>

@@ -188,7 +188,8 @@ Produce a strict JSON object matching the provided JSON Schema containing ordere
 animated step-reveal slide decks with synced TTS narration scripts and clickable references, \
 exam-style questions with explicit mark-scheme criteria (prioritizing uploaded past papers), \
 and SPOILER-FREE mentor teaching goals (never include mark-scheme formulas or answer terms in teachingGoal). \
-IMPORTANT FOR `questionBank[].prompt`: Write EVERY question naturally in the first-person voice of a curious fellow student asking the learner for help (e.g., \"I'm stuck on a problem — if a ball is thrown vertically upwards at 14.0 m s^-1 from ground level, how do I find the maximum height it reaches ignoring air resistance with g = 9.81 m s^-2? Can you help me?\"), NEVER as a dry imperative exam worksheet command.";
+IMPORTANT FOR `questionBank[].prompt`: Write EVERY question naturally inside a genuine peer-tutoring narrative where a fellow student is asking the learner for help, NEVER as a dry imperative exam command. \
+CRITICAL VARIATION RULE: Every single concept's question MUST have a completely unique, organic opening and phrasing — NEVER reuse a stock template like \"I'm stuck on a problem...\" across questions! Vary how the student brings it up (e.g., puzzling over a counter-intuitive result, asking why a specific scenario behaves a certain way, sharing where they got tangled mid-calculation, or wondering how to approach a particular problem).";
 
     let llm_resp = provider
         .complete(LlmRequest {

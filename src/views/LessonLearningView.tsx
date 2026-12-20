@@ -5,9 +5,10 @@ import {
   ChevronRight,
   ExternalLink,
   FileText,
-  Pause,
   Play,
+  Square,
   Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import {
@@ -16,7 +17,13 @@ import {
   subscribeKokoroProgress,
 } from '../audio/kokoro';
 import { sfx } from '../audio/sfx';
-import { speakNarration, stopSpeaking } from '../audio/voice';
+import {
+  prewarmSlideNarration,
+  speakNarration,
+  stopSpeaking,
+  subscribeVoicePlayback,
+  VoicePlaybackState,
+} from '../audio/voice';
 import {
   getContextAssetPreview,
   openExternalUrl,
@@ -87,7 +94,11 @@ export function LessonLearningView({
   const slides = parseSlides(concept);
   const [slideIdx, setSlideIdx] = useState(0);
   const [revealedStep, setRevealedStep] = useState(1);
-  const [playing, setPlaying] = useState(false);
+  const [autoNarrate, setAutoNarrate] = useState(true);
+  const [playback, setPlayback] = useState<VoicePlaybackState>({
+    activeSourceId: null,
+    status: 'idle',
+  });
   const [kokoroProgress, setKokoroProgress] = useState<KokoroLoadProgress>({
     status: 'idle',
     percent: 0,
@@ -103,6 +114,9 @@ export function LessonLearningView({
   const totalSteps = Math.max(1, activeSlide.steps.length);
   const refs: SlideReference[] = activeSlide.references ?? [];
   const activeRef = refs[selectedRefIdx] ?? null;
+  const slideSourceId = `slide-${concept.id}-${slideIdx}`;
+  const isThisSlideActive =
+    playback.activeSourceId === slideSourceId && playback.status !== 'idle';
 
   useEffect(() => {
     setSlideIdx(0);
@@ -110,16 +124,40 @@ export function LessonLearningView({
     setSelectedRefIdx(0);
     setVaultPreview(null);
     stopSpeaking();
-    setPlaying(false);
   }, [concept.id]);
 
   useEffect(() => {
-    const unsub = subscribeKokoroProgress(setKokoroProgress);
+    const unsubKokoro = subscribeKokoroProgress(setKokoroProgress);
+    const unsubVoice = subscribeVoicePlayback(setPlayback);
     return () => {
-      unsub();
+      unsubKokoro();
+      unsubVoice();
       stopSpeaking();
     };
   }, []);
+
+  // Automatically narrate each slide when opened or switched (and prewarm next slide in worker)
+  useEffect(() => {
+    const script =
+      activeSlide.narrationScript ||
+      `${activeSlide.title}. ${activeSlide.steps.join(' ')}`;
+
+    if (autoNarrate && script.trim()) {
+      void speakNarration(script, settings, undefined, {
+        role: 'narrator',
+        sourceId: slideSourceId,
+      });
+    }
+
+    const nextSlide = slides[slideIdx + 1];
+    if (nextSlide) {
+      const nextScript =
+        nextSlide.narrationScript ||
+        `${nextSlide.title}. ${nextSlide.steps.join(' ')}`;
+      prewarmSlideNarration(nextScript, settings, 'narrator');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [concept.id, slideIdx, autoNarrate]);
 
   // Load vault excerpt automatically when a vault_asset reference is selected
   useEffect(() => {
@@ -143,16 +181,17 @@ export function LessonLearningView({
   }, [activeRef]);
 
   const handleTogglePlay = async () => {
-    if (playing) {
+    if (isThisSlideActive) {
       stopSpeaking();
-      setPlaying(false);
       return;
     }
     const script =
       activeSlide.narrationScript ||
-      `${activeSlide.title}. ${activeSlide.steps.slice(0, revealedStep).join(' ')}`;
-    setPlaying(true);
-    await speakNarration(script, settings, () => setPlaying(false));
+      `${activeSlide.title}. ${activeSlide.steps.join(' ')}`;
+    await speakNarration(script, settings, undefined, {
+      role: 'narrator',
+      sourceId: slideSourceId,
+    });
   };
 
   const handleRevealNext = () => {
@@ -161,13 +200,11 @@ export function LessonLearningView({
       setRevealedStep((s) => s + 1);
     } else if (slideIdx + 1 < slides.length) {
       stopSpeaking();
-      setPlaying(false);
       setSlideIdx((i) => i + 1);
       setRevealedStep(1);
       setSelectedRefIdx(0);
     } else {
       stopSpeaking();
-      setPlaying(false);
       void onCompleteLearnStep();
     }
   };
@@ -213,7 +250,6 @@ export function LessonLearningView({
                   disabled={slideIdx === 0}
                   onClick={() => {
                     stopSpeaking();
-                    setPlaying(false);
                     setSlideIdx((i) => Math.max(0, i - 1));
                     setRevealedStep(1);
                   }}
@@ -227,7 +263,6 @@ export function LessonLearningView({
                   disabled={slideIdx + 1 >= slides.length}
                   onClick={() => {
                     stopSpeaking();
-                    setPlaying(false);
                     setSlideIdx((i) => Math.min(slides.length - 1, i + 1));
                     setRevealedStep(1);
                   }}
@@ -353,9 +388,12 @@ export function LessonLearningView({
               {activeSlide.narrationScript || activeSlide.steps[revealedStep - 1]}
             </p>
             {settings.ttsProvider === 'builtin_kokoro' &&
-              kokoroProgress.status === 'loading' && (
+              (kokoroProgress.status === 'loading' ||
+                (isThisSlideActive && playback.status === 'loading')) && (
                 <span className="text-[11px] font-mono-tabular text-[#2563EB] shrink-0">
-                  Loading Kokoro-82M ({kokoroProgress.percent}%)
+                  {kokoroProgress.status === 'loading'
+                    ? `Loading Kokoro-82M (${kokoroProgress.percent}%)`
+                    : 'Synthesizing voice...'}
                 </span>
               )}
           </div>
@@ -365,10 +403,19 @@ export function LessonLearningView({
               <button
                 type="button"
                 onClick={() => void handleTogglePlay()}
-                className={`h-7 w-7 inline-flex items-center justify-center cursor-pointer ${NORDIC.primaryBtn}`}
-                title={playing ? 'Pause narration' : 'Play neural narration'}
+                className={`h-7 w-7 inline-flex items-center justify-center cursor-pointer ${
+                  isThisSlideActive
+                    ? 'rounded-md bg-[#E11D48] hover:bg-[#BE123C] text-white transition-colors'
+                    : NORDIC.primaryBtn
+                }`}
+                title={isThisSlideActive ? 'Stop narration' : 'Play neural narration'}
+                aria-label={isThisSlideActive ? 'Stop narration' : 'Play neural narration'}
               >
-                {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                {isThisSlideActive ? (
+                  <Square className="w-3 h-3 fill-current" />
+                ) : (
+                  <Play className="w-3.5 h-3.5" />
+                )}
               </button>
               <div className="w-36 h-1.5 bg-[#E2E8F0] rounded-full overflow-hidden">
                 <div
@@ -382,6 +429,32 @@ export function LessonLearningView({
             </div>
 
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  sfx.play('ui_click');
+                  const next = !autoNarrate;
+                  setAutoNarrate(next);
+                  if (!next) stopSpeaking();
+                }}
+                className={`h-7 px-2 rounded border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                  autoNarrate
+                    ? 'bg-[#EFF6FF] border-[#BFDBFE] text-[#1D4ED8]'
+                    : 'bg-white border-[#CBD5E1] text-[#64748B]'
+                }`}
+                title={
+                  autoNarrate
+                    ? 'Auto-play narration enabled (click to disable)'
+                    : 'Auto-play narration disabled (click to enable)'
+                }
+              >
+                {autoNarrate ? (
+                  <Volume2 className="w-3 h-3" />
+                ) : (
+                  <VolumeX className="w-3 h-3" />
+                )}
+                <span>Auto</span>
+              </button>
               <button
                 type="button"
                 onClick={() => void handleCycleSpeed()}

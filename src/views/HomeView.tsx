@@ -13,6 +13,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { sfx } from '../audio/sfx';
+import { ChessRatingGlyph } from '../components/teaching/ChessRatingGlyph';
 import { listCourses } from '../lib/tauri';
 import { CHESS_RATING_ORDER, CHESS_RATINGS, NORDIC } from '../theme/nordic';
 import { BootstrapState, CourseSummary, NavSectionId } from '../types/domain';
@@ -336,7 +337,7 @@ export function HomeView({ bootstrap, onNavigate, onOpenCourse }: HomeViewProps)
                     style={{ backgroundColor: rating.hex }}
                     className="h-6 min-w-[26px] px-1.5 rounded-full text-white text-[11px] font-bold font-mono-tabular inline-flex items-center justify-center shrink-0"
                   >
-                    {rating.code}
+                    <ChessRatingGlyph ratingId={rating.id} size="sm" />
                   </span>
                 </button>
               );

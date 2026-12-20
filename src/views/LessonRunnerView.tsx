@@ -20,6 +20,7 @@ import {
   advanceLessonStep,
   sendMentorMessage,
   submitTeachingReply,
+  syncConceptTimer,
 } from '../lib/tauri';
 import { ChessRatingId, NORDIC } from '../theme/nordic';
 import {
@@ -69,9 +70,30 @@ export function LessonRunnerView({
   const [providerError, setProviderError] = useState<string | null>(null);
   const [flyingGems, setFlyingGems] = useState<FlyingGemBurst[]>([]);
 
-  // Stepped Fixed-Gem Turn Timer (locked per stage until 00:00, pauses automatically while AI thinks)
-  const [timerStage, setTimerStage] = useState<TimerStageId>('S1');
-  const [secondsLeft, setSecondsLeft] = useState<number | null>(TIMER_STAGES.S1.durationSec);
+  // Stepped Fixed-Gem Turn Timer (persisted per concept in SQLite + ref cache so switching
+  // steps or screens NEVER resets the timer back to S1!)
+  const timerCacheRef = useRef<
+    Record<string, { stage: TimerStageId; secondsLeft: number | null }>
+  >({});
+  const [timerStage, setTimerStage] = useState<TimerStageId>(
+    session.teachSnapshot?.timerStage ?? 'S1',
+  );
+  const [secondsLeft, setSecondsLeft] = useState<number | null>(
+    session.teachSnapshot?.timerSecondsLeft !== undefined
+      ? session.teachSnapshot.timerSecondsLeft
+      : TIMER_STAGES.S1.durationSec,
+  );
+  const latestTimerRef = useRef<{
+    conceptId: string | null;
+    stage: TimerStageId;
+    secondsLeft: number | null;
+    firstAttemptDone: boolean;
+  }>({
+    conceptId: null,
+    stage: 'S1',
+    secondsLeft: TIMER_STAGES.S1.durationSec,
+    firstAttemptDone: false,
+  });
 
   const whiteboardRef = useRef<WhiteboardHandle | null>(null);
   const gemOriginRef = useRef<HTMLDivElement | null>(null);
@@ -79,20 +101,91 @@ export function LessonRunnerView({
   const activeStep = session.steps[session.currentStepIndex];
   const activeConcept = session.concepts.find((c) => c.id === activeStep?.conceptId) ?? null;
 
-  // Reset stepped timer & board cleanly when entering a new Teach step
+  const flushTimerToStorage = useCallback(
+    (conceptId: string, stage: TimerStageId, secs: number | null) => {
+      timerCacheRef.current[conceptId] = { stage, secondsLeft: secs };
+      void syncConceptTimer({
+        sessionId: session.sessionId,
+        conceptId,
+        timerStage: stage,
+        timerSecondsLeft: secs,
+      }).catch(() => {
+        // Silent background sync
+      });
+    },
+    [session.sessionId],
+  );
+
+  // Restore persisted timer when entering a Teach step (and flush previous concept's timer on leave!)
   useEffect(() => {
-    setTimerStage('S1');
-    setSecondsLeft(TIMER_STAGES.S1.durationSec);
+    const prev = latestTimerRef.current;
+    if (prev.conceptId && !prev.firstAttemptDone && prev.conceptId !== activeConcept?.id) {
+      flushTimerToStorage(prev.conceptId, prev.stage, prev.secondsLeft);
+    }
+
+    if (activeStep?.mode === 'teach' && activeConcept) {
+      const cached = timerCacheRef.current[activeConcept.id];
+      const serverStage = (session.teachSnapshot?.timerStage ?? 'S1') as TimerStageId;
+      const serverSecs =
+        session.teachSnapshot?.timerSecondsLeft !== undefined
+          ? session.teachSnapshot.timerSecondsLeft
+          : TIMER_STAGES[serverStage].durationSec;
+
+      // Never allow returning to a step to reset to a MORE generous stage/time than already elapsed
+      const pick = (() => {
+        if (!cached) return { stage: serverStage, secondsLeft: serverSecs };
+        const cachedTier = TIMER_STAGES[cached.stage].tierIndex;
+        const serverTier = TIMER_STAGES[serverStage].tierIndex;
+        if (cachedTier > serverTier) return cached;
+        if (serverTier > cachedTier) return { stage: serverStage, secondsLeft: serverSecs };
+        if (cached.secondsLeft === null || serverSecs === null) {
+          return { stage: cached.stage, secondsLeft: null };
+        }
+        return {
+          stage: cached.stage,
+          secondsLeft: Math.min(cached.secondsLeft, serverSecs),
+        };
+      })();
+
+      setTimerStage(pick.stage);
+      setSecondsLeft(pick.secondsLeft);
+      timerCacheRef.current[activeConcept.id] = pick;
+    }
+
     setStrokes([]);
     setPendingStudentMsg(null);
     setPendingMentorText(null);
     setBoardNotice(null);
     stopSpeaking();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeStep?.id]);
+
+  // Flush active timer when unmounting LessonRunnerView (e.g. clicking Home/Courses and returning!)
+  useEffect(() => {
+    return () => {
+      const cur = latestTimerRef.current;
+      if (cur.conceptId && !cur.firstAttemptDone) {
+        flushTimerToStorage(cur.conceptId, cur.stage, cur.secondsLeft);
+      }
+    };
+  }, [flushTimerToStorage]);
 
   // Show the stepped gem timer ONLY until first-attempt gems are awarded/resolved
   const firstAttemptDone = Boolean(session.teachSnapshot?.firstAttemptDone);
   const showGemTimer = !firstAttemptDone && session.status !== 'completed';
+
+  // Keep latest timer ref synchronized for unmount & step-leave flushes
+  useEffect(() => {
+    latestTimerRef.current = {
+      conceptId: activeStep?.mode === 'teach' ? (activeConcept?.id ?? null) : null,
+      stage: timerStage,
+      secondsLeft,
+      firstAttemptDone,
+    };
+    if (activeStep?.mode === 'teach' && activeConcept && !firstAttemptDone) {
+      timerCacheRef.current[activeConcept.id] = { stage: timerStage, secondsLeft };
+    }
+  }, [activeStep?.mode, activeConcept, timerStage, secondsLeft, firstAttemptDone]);
 
   // Stepped countdown tick — automatically paused whenever AI is evaluating or gems are already earned
   const timerPaused =
@@ -107,20 +200,30 @@ export function LessonRunnerView({
     const interval = window.setInterval(() => {
       setSecondsLeft((prev) => {
         if (prev === null) return null;
-        if (prev > 1) return prev - 1;
+        if (prev > 1) {
+          const next = prev - 1;
+          if (activeConcept && next % 5 === 0) {
+            flushTimerToStorage(activeConcept.id, timerStage, next);
+          }
+          return next;
+        }
 
         const nextStage = TIMER_STAGES[timerStage].nextStage;
         if (nextStage) {
           sfx.play('timer_shift');
+          const nextSecs = TIMER_STAGES[nextStage].durationSec;
           setTimerStage(nextStage);
-          return TIMER_STAGES[nextStage].durationSec;
+          if (activeConcept) {
+            flushTimerToStorage(activeConcept.id, nextStage, nextSecs);
+          }
+          return nextSecs;
         }
         return 0;
       });
     }, 1000);
 
     return () => window.clearInterval(interval);
-  }, [timerPaused, timerStage]);
+  }, [timerPaused, timerStage, activeConcept, flushTimerToStorage]);
 
   const triggerFlyingGemAnimation = useCallback(
     (amount: number) => {
@@ -380,6 +483,8 @@ export function LessonRunnerView({
     marksTotal: 3,
     firstAttemptDone: false,
     mastered: false,
+    timerStage: 'S1' as const,
+    timerSecondsLeft: 120,
     criteria: [],
   };
 

@@ -1182,6 +1182,8 @@ interface BrowserSessionState {
       totalMarks: number;
       clearedIndices: number[];
       mastered: boolean;
+      timerStage?: 'S1' | 'S2' | 'S3' | 'INF';
+      timerSecondsLeft?: number | null;
     }
   >;
   messages: SessionMessageDto[];
@@ -1189,17 +1191,33 @@ interface BrowserSessionState {
 
 const BROWSER_SESSIONS_KEY = 'explainee_browser_sessions_v1';
 
-function frameBrowserStudentQuestion(raw: string): string {
+function frameBrowserStudentQuestion(raw: string, conceptId: string): string {
   const trimmed = raw.trim();
   if (!trimmed) {
-    return "I'm stuck on this concept — could you walk me through how it works step by step?";
+    return 'Could we walk through how this concept works together? I want to make sure I actually understand the reasoning behind it.';
   }
   const lower = trimmed.toLowerCase();
-  const alreadyConv = [
-    "i'm ", 'i am ', "i don't ", 'hey', 'hi ', 'can you', 'could you', 'wait', 'help', 'quick question',
-  ].some((p) => lower.startsWith(p));
-  if (alreadyConv) return trimmed;
-  return `I'm stuck on a problem and could really use your help: ${trimmed} Can you walk me through how to solve it?`;
+  const looksConversational =
+    trimmed.endsWith('?') &&
+    ["i'm ", 'i ', ' i ', 'hey', 'hi ', 'wait', 'so ', 'can you', 'could you', 'why ', 'how ', 'what ', 'if ', 'help me', 'walk me'].some(
+      (p) => (p === ' i ' || p === 'help me' || p === 'walk me' ? lower.includes(p) : lower.startsWith(p)),
+    );
+  if (looksConversational) return trimmed;
+
+  let hash = 0;
+  const seed = `${conceptId}:${trimmed}`;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  const variants = [
+    `Hey, I've been trying to work through this one and keep second-guessing myself: ${trimmed} How would you tackle it?`,
+    `Could you talk me through how to approach this? ${trimmed} I'm not totally sure which step comes first.`,
+    `I came across this question while revising and my attempt felt shaky: ${trimmed} Mind showing me the cleanest way to reason through it?`,
+    `Wait — looking at this scenario: ${trimmed} Where should I start so I don't miss any key detail?`,
+    `Quick sanity check on this one before I move on: ${trimmed} Can you break down your reasoning for me?`,
+    `This part tripped me up earlier: ${trimmed} Could you explain how the pieces fit together here?`,
+  ];
+  return variants[hash % variants.length];
 }
 
 export async function ensureKokoroProxy(): Promise<string | null> {
@@ -1212,12 +1230,37 @@ export async function ensureKokoroProxy(): Promise<string | null> {
   }
 }
 
+export async function syncConceptTimer(input: {
+  sessionId: string;
+  conceptId: string;
+  timerStage: 'S1' | 'S2' | 'S3' | 'INF';
+  timerSecondsLeft: number | null;
+}): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>('sync_concept_timer', { input });
+    return;
+  }
+  const sessions = readBrowserSessions();
+  const s = sessions[input.sessionId];
+  if (!s) return;
+  const prog = s.conceptsProgress[input.conceptId];
+  if (prog && !prog.firstAttemptDone) {
+    prog.timerStage = input.timerStage;
+    prog.timerSecondsLeft = input.timerStage === 'INF' ? null : input.timerSecondsLeft;
+    writeBrowserSessions(sessions);
+  }
+}
+
 export async function cancelLessonSession(lessonId: string): Promise<LessonRecord> {
   if (isTauriRuntime()) {
     return invoke<LessonRecord>('cancel_lesson_session', { lessonId });
   }
   const sessions = readBrowserSessions();
+  let hadCompletedBefore = false;
   Object.keys(sessions).forEach((sid) => {
+    if (sessions[sid].lessonId === lessonId && sessions[sid].status === 'completed') {
+      hadCompletedBefore = true;
+    }
     if (sessions[sid].lessonId === lessonId && sessions[sid].status === 'active') {
       delete sessions[sid];
     }
@@ -1228,7 +1271,7 @@ export async function cancelLessonSession(lessonId: string): Promise<LessonRecor
   const lesson = store.lessons.find((l) => l.id === lessonId);
   if (!lesson) throw new Error('Lesson not found');
   const conceptCount = store.concepts.filter((c) => c.lessonId === lessonId).length;
-  lesson.status = conceptCount === 0 ? 'draft' : 'ready';
+  lesson.status = hadCompletedBefore ? 'completed' : conceptCount === 0 ? 'draft' : 'ready';
   lesson.updatedAt = new Date().toISOString();
   writeBrowserStore(store);
   return { ...lesson, conceptCount };
@@ -1321,6 +1364,8 @@ function ensureBrowserTeachSeeded(s: BrowserSessionState, concept: ConceptRecord
       totalMarks,
       clearedIndices: [],
       mastered: false,
+      timerStage: 'S1',
+      timerSecondsLeft: 120,
     };
   }
   if (!s.messages.some((m) => m.conceptId === concept.id && m.channel === 'student')) {
@@ -1330,7 +1375,7 @@ function ensureBrowserTeachSeeded(s: BrowserSessionState, concept: ConceptRecord
       conceptId: concept.id,
       channel: 'student',
       senderRole: 'student',
-      content: frameBrowserStudentQuestion(q.prompt),
+      content: frameBrowserStudentQuestion(q.prompt, concept.id),
       hasWhiteboard: false,
       whiteboardPreviewDataUrl: null,
       whiteboardStrokesJson: null,
@@ -1397,6 +1442,8 @@ function toBrowserSessionView(s: BrowserSessionState): LessonSessionView {
         marksTotal: prog.totalMarks,
         firstAttemptDone: prog.firstAttemptDone,
         mastered: prog.mastered,
+        timerStage: prog.timerStage ?? 'S1',
+        timerSecondsLeft: prog.timerSecondsLeft !== undefined ? prog.timerSecondsLeft : 120,
         criteria: redactBrowserCriteria(q.criteria, prog.clearedIndices),
       };
     }
@@ -1610,7 +1657,14 @@ export async function submitTeachingReply(input: {
           : 'inaccuracy';
 
   const remaining = Math.max(0, q.criteria.length - prog.clearedIndices.length);
-  const gemsAwarded = isFirst ? Math.max(0, input.timerGemsAvailable) : 0;
+  const markRatio =
+    prog.totalMarks > 0 && prog.firstAttemptMarks > 0
+      ? Math.min(1, prog.firstAttemptMarks / prog.totalMarks)
+      : 0;
+  const gemsAwarded =
+    isFirst && prog.firstAttemptMarks > 0
+      ? Math.round(Math.max(0, input.timerGemsAvailable) * markRatio)
+      : 0;
   session.totalGemsEarned += gemsAwarded;
   session.totalXpEarned += prog.mastered ? 25 : 10;
   store.bootstrap.profile.gems += gemsAwarded;
