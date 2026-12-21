@@ -4,6 +4,8 @@ import {
   cancelLowPriorityKokoroJobs,
   cancelPendingKokoroJobs,
   ensureKokoroReady,
+  estimateKokoroSynthesisMs,
+  isKokoroEngineLoaded,
   KokoroAudioChunk,
   prewarmKokoroChunk,
   synthesizeKokoroChunk,
@@ -16,6 +18,9 @@ export interface VoicePlaybackState {
   status: 'idle' | 'loading' | 'playing' | 'paused';
   progress?: number;
   activeCharIndex?: number;
+  loadingStartedAt?: number;
+  loadingEstimatedMs?: number;
+  loadingLabel?: string;
 }
 
 export interface WordSpan {
@@ -104,15 +109,26 @@ function getOrCreateAudioContext(): AudioContext | null {
   return sharedAudioCtx;
 }
 
-// Unlock AudioContext automatically on the user's very first interaction anywhere in the app
+// Eagerly create & unlock shared AudioContext on the VERY FIRST click/keypress anywhere
+// in Explainee (e.g. clicking Courses or Start Lesson) so entering a lesson auto-plays
+// immediately without hitting Chromium/WebView2's suspended AudioContext policy!
 if (typeof window !== 'undefined') {
-  const unlockOnce = () => {
-    if (sharedAudioCtx && sharedAudioCtx.state === 'suspended' && playbackState.status !== 'paused') {
-      void sharedAudioCtx.resume().catch(() => {});
+  const unlockAudioContext = () => {
+    const ctx = getOrCreateAudioContext();
+    if (ctx && ctx.state === 'suspended' && playbackState.status !== 'paused') {
+      void ctx.resume().catch(() => {});
     }
   };
-  window.addEventListener('pointerdown', unlockOnce, { passive: true });
-  window.addEventListener('keydown', unlockOnce, { passive: true });
+  window.addEventListener('pointerdown', unlockAudioContext, { capture: true, passive: true });
+  window.addEventListener('keydown', unlockAudioContext, { capture: true, passive: true });
+}
+
+async function tryResumeAudioContextWithTimeout(ctx: AudioContext, timeoutMs = 200): Promise<void> {
+  if (ctx.state === 'running') return;
+  await Promise.race([
+    ctx.resume().catch(() => {}),
+    new Promise<void>((resolve) => window.setTimeout(resolve, timeoutMs)),
+  ]);
 }
 
 function stopProgressLoop(): void {
@@ -452,15 +468,33 @@ export async function speakNarration(
       options?.role ?? 'narrator',
     );
 
-  emitPlayback({ activeSourceId: sourceId, status: 'loading', progress: 0, activeCharIndex: 0 });
+  const estimatedMs =
+    settings.ttsProvider === 'builtin_kokoro' && isTauriRuntime()
+      ? estimateKokoroSynthesisMs(clean, resolvedVoiceId, settings.ttsSpeed || 1.0)
+      : 0;
+  const loadingLabel =
+    settings.ttsProvider === 'builtin_kokoro' && !isKokoroEngineLoaded()
+      ? 'Loading voice engine'
+      : 'Generating voice';
+
+  emitPlayback({
+    activeSourceId: sourceId,
+    status: 'loading',
+    progress: 0,
+    activeCharIndex: 0,
+    loadingStartedAt: performance.now(),
+    loadingEstimatedMs: estimatedMs,
+    loadingLabel,
+  });
 
   // 1) Native Rust Built-In Kokoro-82M Neural TTS — Single Unified Continuous Utterance!
   if (settings.ttsProvider === 'builtin_kokoro' && isTauriRuntime()) {
     try {
       const ctx = getOrCreateAudioContext();
       if (!ctx) throw new Error('Web Audio API unavailable');
+      // Never deadlock forever on ctx.resume() before synthesizing!
       if (ctx.state === 'suspended') {
-        await ctx.resume().catch(() => {});
+        await tryResumeAudioContextWithTimeout(ctx, 180);
       }
 
       const speed = settings.ttsSpeed || 1.0;
@@ -473,7 +507,44 @@ export async function speakNarration(
       if (myToken !== playbackToken) return;
 
       if (ctx.state === 'suspended' && playbackState.status !== 'paused') {
-        await ctx.resume().catch(() => {});
+        await tryResumeAudioContextWithTimeout(ctx, 180);
+      }
+
+      // If WebView2 still kept AudioContext suspended (e.g. cold launch with zero clicks),
+      // fall back cleanly to HTMLAudioElement playback for this WAV so autoplay NEVER stalls!
+      if (ctx.state !== 'running' && chunkData.wavBuffer) {
+        const blob = new Blob([chunkData.wavBuffer], { type: chunkData.mimeType || 'audio/wav' });
+        const url = URL.createObjectURL(blob);
+        try {
+          emitPlayback({
+            activeSourceId: sourceId,
+            status: 'playing',
+            progress: 0,
+            activeCharIndex: 0,
+          });
+          const ok = await playAudioUrlFallback(url, myToken, (frac) => {
+            if (myToken === playbackToken && playbackState.status === 'playing') {
+              emitPlayback({
+                activeSourceId: sourceId,
+                status: 'playing',
+                progress: frac,
+                activeCharIndex: resolveCharIndexForProgress(clean, frac),
+              });
+            }
+          });
+          if (myToken === playbackToken) {
+            emitPlayback({
+              activeSourceId: null,
+              status: 'idle',
+              progress: ok ? 1 : 0,
+              activeCharIndex: ok ? clean.length : -1,
+            });
+            onEnd?.(ok);
+          }
+          return;
+        } finally {
+          URL.revokeObjectURL(url);
+        }
       }
 
       const startAt = ctx.currentTime + 0.01;

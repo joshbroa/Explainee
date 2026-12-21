@@ -2,8 +2,10 @@
  * Native Rust Kokoro-82M TTS bridge (multi-threaded ONNX Runtime + pure-Rust G2P
  * running inside src-tauri/src/native_tts.rs with permanent disk WAV caching).
  *
- * Eliminates all WebView2 WASM/WebGPU fragility while caching decoded WAV buffers
- * in memory for 0ms instant replays and gapless beat-to-beat pre-buffering.
+ * - Tracks rolling real synthesis throughput (ms/char) to power accurate per-paragraph
+ *   generation progress bars and ETA countdowns.
+ * - Runs background prewarms strictly sequentially and yields immediately whenever
+ *   a high-priority active beat needs the Rust ONNX session.
  */
 
 import { isTauriRuntime, synthesizeTtsAudio, warmUpNativeTts } from '../lib/tauri';
@@ -45,6 +47,20 @@ const inFlightByKey = new Map<string, Promise<KokoroAudioChunk>>();
 let warmUpPromise: Promise<void> | null = null;
 let nativeReady = false;
 
+// Adaptive rolling synthesis speed estimate (updated from real Rust synthesis timings)
+let rollingMsPerChar = 24;
+let activeHighPriorityCount = 0;
+
+interface PrewarmItem {
+  text: string;
+  voiceId: string;
+  speed: number;
+  cacheKey: string;
+}
+
+const prewarmQueue: PrewarmItem[] = [];
+let drainingPrewarm = false;
+
 let currentProgress: KokoroLoadProgress = {
   status: 'idle',
   percent: 0,
@@ -62,6 +78,10 @@ export function getKokoroProgress(): KokoroLoadProgress {
   return currentProgress;
 }
 
+export function isKokoroEngineLoaded(): boolean {
+  return nativeReady;
+}
+
 export function subscribeKokoroProgress(
   listener: (p: KokoroLoadProgress) => void,
 ): () => void {
@@ -70,6 +90,31 @@ export function subscribeKokoroProgress(
   return () => {
     listeners.delete(listener);
   };
+}
+
+function makeCacheKey(text: string, voiceId: string, speed: number): string {
+  const safeVoice = KOKORO_VOICES.some((v) => v.id === voiceId) ? voiceId : 'af_bella';
+  const clampedSpeed = Math.max(0.75, Math.min(2.0, speed || 1.0));
+  return `${safeVoice}|${clampedSpeed.toFixed(2)}|${text.trim()}`;
+}
+
+export function isKokoroChunkCached(text: string, voiceId: string, speed: number): boolean {
+  return audioChunkCache.has(makeCacheKey(text, voiceId, speed));
+}
+
+/**
+ * Estimates synthesis duration in ms for a given narration paragraph based on
+ * whether the chunk is cached, whether the ONNX model is warm, and rolling throughput.
+ */
+export function estimateKokoroSynthesisMs(
+  text: string,
+  voiceId: string,
+  speed: number,
+): number {
+  if (isKokoroChunkCached(text, voiceId, speed)) return 0;
+  const charLen = Math.max(20, text.trim().length);
+  const synthMs = Math.max(550, Math.round(charLen * rollingMsPerChar));
+  return nativeReady ? synthMs : synthMs + 3200;
 }
 
 function base64ToArrayBuffer(b64: string): ArrayBuffer {
@@ -119,12 +164,39 @@ export async function ensureKokoroReady(): Promise<void> {
 }
 
 export function cancelLowPriorityKokoroJobs(): void {
-  // Native Rust backend caches synthesized WAVs permanently on disk, so let in-flight
-  // synthesis finish cleanly and warm the disk cache for future replays.
+  prewarmQueue.length = 0;
 }
 
 export function cancelPendingKokoroJobs(): void {
-  // No-op: native Rust calls complete cleanly without risking worker epoch cancellation races.
+  prewarmQueue.length = 0;
+}
+
+async function drainPrewarmQueue(): Promise<void> {
+  if (drainingPrewarm) return;
+  drainingPrewarm = true;
+
+  try {
+    while (prewarmQueue.length > 0) {
+      // Yield immediately if an active high-priority beat is currently waiting on Rust ONNX
+      if (activeHighPriorityCount > 0) {
+        await new Promise((r) => window.setTimeout(r, 150));
+        continue;
+      }
+
+      const item = prewarmQueue.shift()!;
+      if (audioChunkCache.has(item.cacheKey) || inFlightByKey.has(item.cacheKey)) {
+        continue;
+      }
+
+      try {
+        await synthesizeKokoroChunk(item.text, item.voiceId, item.speed, 'low');
+      } catch {
+        // Silent background prewarm
+      }
+    }
+  } finally {
+    drainingPrewarm = false;
+  }
 }
 
 export async function synthesizeKokoroChunk(
@@ -150,6 +222,10 @@ export async function synthesizeKokoroChunk(
   const existing = inFlightByKey.get(cacheKey);
   if (existing) return existing;
 
+  const wasWarmBeforeCall = nativeReady;
+  const startedAt = performance.now();
+  if (priority === 'high') activeHighPriorityCount += 1;
+
   const jobPromise = (async () => {
     if (priority === 'high') {
       emitProgress({
@@ -171,6 +247,13 @@ export async function synthesizeKokoroChunk(
 
       if (!res.audioBase64) {
         throw new Error('Native Rust Kokoro returned empty audio payload');
+      }
+
+      const elapsedMs = performance.now() - startedAt;
+      // Update rolling throughput ONLY on real synthesis runs (ignore <120ms disk-cache hits and cold model loads)
+      if (wasWarmBeforeCall && elapsedMs > 180 && cleanText.length >= 15) {
+        const sampleMsPerChar = Math.max(4, Math.min(90, elapsedMs / cleanText.length));
+        rollingMsPerChar = rollingMsPerChar * 0.65 + sampleMsPerChar * 0.35;
       }
 
       const wavBuffer = base64ToArrayBuffer(res.audioBase64);
@@ -201,6 +284,9 @@ export async function synthesizeKokoroChunk(
       }
       throw err;
     } finally {
+      if (priority === 'high') {
+        activeHighPriorityCount = Math.max(0, activeHighPriorityCount - 1);
+      }
       inFlightByKey.delete(cacheKey);
     }
   })();
@@ -209,14 +295,21 @@ export async function synthesizeKokoroChunk(
   return jobPromise;
 }
 
-/** Fire-and-forget background pre-synthesis into Rust disk cache & memory */
+/** Queues background pre-synthesis strictly sequentially so it never blocks active beats */
 export function prewarmKokoroChunk(
   text: string,
   voiceId: string,
   speed: number,
 ): void {
   if (!isTauriRuntime() || !text.trim()) return;
-  void synthesizeKokoroChunk(text, voiceId, speed, 'low').catch(() => {
-    // Silent background prewarm
-  });
+  const cacheKey = makeCacheKey(text, voiceId, speed);
+  if (
+    audioChunkCache.has(cacheKey) ||
+    inFlightByKey.has(cacheKey) ||
+    prewarmQueue.some((q) => q.cacheKey === cacheKey)
+  ) {
+    return;
+  }
+  prewarmQueue.push({ text: text.trim(), voiceId, speed, cacheKey });
+  void drainPrewarmQueue();
 }

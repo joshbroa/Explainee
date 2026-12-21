@@ -195,11 +195,52 @@ export function LessonLearningView({
   const activeRef = refs[selectedRefIdx] ?? null;
 
   const beatSourceId = `video-${concept.id}-${safeSceneIdx}-${safeBeatIdx}`;
-  const isThisBeatAudioActive =
+  const isThisBeatLoading =
+    voiceEnabled &&
+    !fallbackSilentBeat &&
     playback.activeSourceId === beatSourceId &&
-    (playback.status === 'playing' || playback.status === 'loading' || playback.status === 'paused');
+    playback.status === 'loading';
 
   const isMinimalMotion = settings.animationIntensity === 'minimal';
+
+  // Live smooth synthesis progress & ETA countdown while Rust generates audio for this paragraph
+  const [synthLoadingUi, setSynthLoadingUi] = useState<{
+    percent: number;
+    etaText: string;
+    label: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!isThisBeatLoading) {
+      setSynthLoadingUi(null);
+      return;
+    }
+
+    const startedAt = playback.loadingStartedAt ?? performance.now();
+    const estimatedMs = Math.max(600, playback.loadingEstimatedMs ?? 1800);
+    const label = playback.loadingLabel || 'Generating voice';
+
+    const update = () => {
+      const elapsed = Math.max(0, performance.now() - startedAt);
+      const ratio = elapsed / estimatedMs;
+      const percent =
+        ratio < 1
+          ? Math.min(88, Math.max(6, Math.round(ratio * 88)))
+          : Math.min(96, Math.round(88 + 8 * (1 - Math.exp(-(elapsed - estimatedMs) / 2500))));
+      const remSec = (estimatedMs - elapsed) / 1000;
+      const etaText = remSec > 0.2 ? `~${remSec.toFixed(1)}s` : 'almost ready…';
+      setSynthLoadingUi({ percent, etaText, label });
+    };
+
+    update();
+    const timer = window.setInterval(update, 90);
+    return () => window.clearInterval(timer);
+  }, [
+    isThisBeatLoading,
+    playback.loadingStartedAt,
+    playback.loadingEstimatedMs,
+    playback.loadingLabel,
+  ]);
 
   // Subscribe to Kokoro load progress & live audio word-sync state
   useEffect(() => {
@@ -344,9 +385,16 @@ export function LessonLearningView({
   ]);
 
   // Eagerly pre-buffer ALL upcoming beats in the current scene (+ next scene's Beat 1)
-  // in low-priority background order so beat transitions are 100% instant & gapless!
+  // AFTER the current beat has started playing so Beat 1 gets immediate priority!
   useEffect(() => {
-    if (!voiceEnabled || settings.ttsProvider !== 'builtin_kokoro') return;
+    if (
+      !voiceEnabled ||
+      settings.ttsProvider !== 'builtin_kokoro' ||
+      playback.activeSourceId !== beatSourceId ||
+      playback.status !== 'playing'
+    ) {
+      return;
+    }
     const upcoming: string[] = [];
     for (let i = safeBeatIdx + 1; i < activeScene.beats.length; i += 1) {
       const t = activeScene.beats[i].narration || activeScene.beats[i].explanation;
@@ -366,6 +414,9 @@ export function LessonLearningView({
     safeBeatIdx,
     safeSceneIdx,
     voiceEnabled,
+    playback.activeSourceId,
+    playback.status,
+    beatSourceId,
     settings.ttsProvider,
     settings.ttsVoiceId,
     settings.ttsSpeed,
@@ -984,15 +1035,30 @@ export function LessonLearningView({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
-              {settings.ttsProvider === 'builtin_kokoro' &&
+              {synthLoadingUi && (
+                <div
+                  className="inline-flex items-center gap-2 px-2 h-7 rounded bg-[#EFF6FF] border border-[#BFDBFE] mr-0.5"
+                  title={`${synthLoadingUi.label} (${synthLoadingUi.etaText})`}
+                >
+                  <span className="text-[10.5px] font-mono-tabular font-semibold text-[#1D4ED8] whitespace-nowrap">
+                    {synthLoadingUi.label} · {synthLoadingUi.etaText}
+                  </span>
+                  <div className="w-14 h-1.5 bg-[#DBEAFE] rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-[#2563EB] rounded-full transition-[width] duration-150"
+                      style={{ width: `${synthLoadingUi.percent}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {!synthLoadingUi &&
+                settings.ttsProvider === 'builtin_kokoro' &&
                 voiceEnabled &&
                 !fallbackSilentBeat &&
-                (kokoroProgress.status === 'loading' ||
-                  (isThisBeatAudioActive && playback.status === 'loading')) && (
+                kokoroProgress.status === 'loading' && (
                   <span className="text-[10.5px] font-mono-tabular text-[#2563EB] mr-0.5 whitespace-nowrap">
-                    {kokoroProgress.status === 'loading'
-                      ? `Kokoro ${kokoroProgress.percent}%`
-                      : 'Voice…'}
+                    Loading model…
                   </span>
                 )}
 
@@ -1160,6 +1226,24 @@ export function LessonLearningView({
                                 : 'hover:bg-[#F8FAFC] border-l-2 border-transparent'
                             }`}
                           >
+                            {isActiveBeat && synthLoadingUi && (
+                              <div className="mb-2 space-y-1">
+                                <div className="flex items-center justify-between text-[10.5px] font-mono-tabular">
+                                  <span className="font-semibold text-[#2563EB]">
+                                    {synthLoadingUi.label}
+                                  </span>
+                                  <span className="text-[#64748B]">
+                                    {synthLoadingUi.etaText}
+                                  </span>
+                                </div>
+                                <div className="w-full h-1 bg-[#E2E8F0] rounded-full overflow-hidden">
+                                  <div
+                                    className="h-full bg-[#2563EB] rounded-full transition-[width] duration-150"
+                                    style={{ width: `${synthLoadingUi.percent}%` }}
+                                  />
+                                </div>
+                              </div>
+                            )}
                             <p className="text-[13.5px] leading-[1.68]">
                               <HighlightedNarrationText
                                 text={b.narration || b.explanation}

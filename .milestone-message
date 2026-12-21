@@ -1,1 +1,1 @@
-Milestone 7 (v0.7.6): Native Multi-Threaded Rust Kokoro-82M Neural TTS Backend (loqui-kokoro + ONNX Runtime + Pure-Rust G2P, Permanent Disk WAV Cache & Unified Zero-Pause Web Audio Playback)
+Milestone 7 (v0.7.7): Fix Lesson Autoplay Race & AudioContext Unlock + Live Per-Paragraph Voice Generation Progress Bar & ETA Countdown

@@ -170,7 +170,12 @@ export function LessonRunnerView({
     setPendingStudentMsg(null);
     setPendingMentorText(null);
     setBoardNotice(null);
-    stopSpeaking();
+    // Only stop speech when entering non-Learn steps! Parent useEffect runs AFTER
+    // child LessonLearningView's mount useEffect, so calling stopSpeaking() on a
+    // 'learn' step would immediately cancel LessonLearningView's autoplay narration.
+    if (activeStep?.mode !== 'learn') {
+      stopSpeaking();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeStep?.id]);
 
