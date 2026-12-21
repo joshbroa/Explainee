@@ -10,17 +10,27 @@ export type VoiceRole = 'narrator' | 'student' | 'mentor' | 'review';
 
 export interface VoicePlaybackState {
   activeSourceId: string | null;
-  status: 'idle' | 'loading' | 'playing';
+  status: 'idle' | 'loading' | 'playing' | 'paused';
+  progress?: number;
 }
 
 let activeAudioEl: HTMLAudioElement | null = null;
+let progressRafId: number | null = null;
 let playbackToken = 0;
 let playbackState: VoicePlaybackState = {
   activeSourceId: null,
   status: 'idle',
+  progress: 0,
 };
 
 const playbackListeners = new Set<(s: VoicePlaybackState) => void>();
+
+function stopProgressLoop(): void {
+  if (progressRafId !== null && typeof window !== 'undefined') {
+    window.cancelAnimationFrame(progressRafId);
+    progressRafId = null;
+  }
+}
 
 function emitPlayback(next: VoicePlaybackState): void {
   playbackState = next;
@@ -41,8 +51,29 @@ export function subscribeVoicePlayback(
   };
 }
 
+export function pauseSpeaking(): void {
+  if (playbackState.status !== 'playing') return;
+  if (activeAudioEl && !activeAudioEl.paused) {
+    activeAudioEl.pause();
+  } else if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    window.speechSynthesis.pause();
+  }
+  emitPlayback({ ...playbackState, status: 'paused' });
+}
+
+export function resumeSpeaking(): void {
+  if (playbackState.status !== 'paused') return;
+  if (activeAudioEl && activeAudioEl.paused) {
+    void activeAudioEl.play().catch(() => {});
+  } else if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    window.speechSynthesis.resume();
+  }
+  emitPlayback({ ...playbackState, status: 'playing' });
+}
+
 export function stopSpeaking(): void {
   playbackToken += 1;
+  stopProgressLoop();
   cancelPendingKokoroJobs();
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     window.speechSynthesis.cancel();
@@ -55,7 +86,7 @@ export function stopSpeaking(): void {
     activeAudioEl = null;
   }
   if (playbackState.status !== 'idle' || playbackState.activeSourceId !== null) {
-    emitPlayback({ activeSourceId: null, status: 'idle' });
+    emitPlayback({ activeSourceId: null, status: 'idle', progress: 0 });
   }
 }
 
@@ -125,7 +156,11 @@ export function splitIntoSpeakableChunks(raw: string): string[] {
   return chunks;
 }
 
-function playAudioUrlOnce(url: string, myToken: number): Promise<boolean> {
+function playAudioUrlOnce(
+  url: string,
+  myToken: number,
+  onChunkProgress?: (frac: number) => void,
+): Promise<boolean> {
   return new Promise((resolve) => {
     if (myToken !== playbackToken) {
       resolve(false);
@@ -134,19 +169,42 @@ function playAudioUrlOnce(url: string, myToken: number): Promise<boolean> {
     const audio = new Audio(url);
     activeAudioEl = audio;
 
+    const tick = () => {
+      if (myToken !== playbackToken || activeAudioEl !== audio) {
+        stopProgressLoop();
+        return;
+      }
+      if (audio.duration && Number.isFinite(audio.duration) && audio.duration > 0) {
+        onChunkProgress?.(Math.max(0, Math.min(1, audio.currentTime / audio.duration)));
+      }
+      if (!audio.ended) {
+        progressRafId = window.requestAnimationFrame(tick);
+      }
+    };
+
     const finish = (ok: boolean) => {
+      stopProgressLoop();
       if (activeAudioEl === audio) {
         activeAudioEl = null;
       }
       audio.onended = null;
       audio.onerror = null;
+      if (ok) onChunkProgress?.(1);
       resolve(ok);
     };
 
     audio.onended = () => finish(true);
     audio.onerror = () => finish(false);
 
-    audio.play().catch(() => finish(false));
+    audio
+      .play()
+      .then(() => {
+        if (myToken === playbackToken && typeof window !== 'undefined') {
+          stopProgressLoop();
+          progressRafId = window.requestAnimationFrame(tick);
+        }
+      })
+      .catch(() => finish(false));
   });
 }
 
@@ -195,13 +253,15 @@ export async function speakNarration(
       options?.role ?? 'narrator',
     );
 
-  emitPlayback({ activeSourceId: sourceId, status: 'loading' });
+  emitPlayback({ activeSourceId: sourceId, status: 'loading', progress: 0 });
 
   // 1) Built-in Zero-Setup Kokoro-82M Neural TTS (Web Worker + Sentence Pipelining!)
   if (settings.ttsProvider === 'builtin_kokoro') {
     try {
       const chunks = splitIntoSpeakableChunks(clean);
       const speed = settings.ttsSpeed || 1.0;
+      const totalChars = Math.max(1, chunks.reduce((acc, c) => acc + c.length, 0));
+      let consumedChars = 0;
 
       for (let i = 0; i < chunks.length; i += 1) {
         if (myToken !== playbackToken) return;
@@ -215,13 +275,30 @@ export async function speakNarration(
         const audioUrl = await currentPromise;
         if (myToken !== playbackToken) return;
 
-        emitPlayback({ activeSourceId: sourceId, status: 'playing' });
-        const ok = await playAudioUrlOnce(audioUrl, myToken);
+        const baseChars = consumedChars;
+        const chunkLen = chunks[i].length;
+        emitPlayback({
+          activeSourceId: sourceId,
+          status: 'playing',
+          progress: baseChars / totalChars,
+        });
+
+        const ok = await playAudioUrlOnce(audioUrl, myToken, (frac) => {
+          if (myToken !== playbackToken) return;
+          const overall = Math.max(
+            0,
+            Math.min(1, (baseChars + chunkLen * frac) / totalChars),
+          );
+          if (playbackState.status === 'playing') {
+            emitPlayback({ activeSourceId: sourceId, status: 'playing', progress: overall });
+          }
+        });
         if (!ok || myToken !== playbackToken) break;
+        consumedChars += chunkLen;
       }
 
       if (myToken === playbackToken) {
-        emitPlayback({ activeSourceId: null, status: 'idle' });
+        emitPlayback({ activeSourceId: null, status: 'idle', progress: 1 });
         onEnd?.();
       }
       return;
@@ -229,9 +306,9 @@ export async function speakNarration(
       if (myToken === playbackToken) {
         const msg = err instanceof Error ? err.message : String(err);
         if (msg !== 'KOKORO_CANCELLED') {
-          console.error('Kokoro-82M playback failed:', err);
+          console.warn('Kokoro-82M unavailable in current runtime; falling back cleanly:', msg);
         }
-        emitPlayback({ activeSourceId: null, status: 'idle' });
+        emitPlayback({ activeSourceId: null, status: 'idle', progress: 0 });
         onEnd?.();
       }
       return;
@@ -249,13 +326,18 @@ export async function speakNarration(
       });
       if (myToken !== playbackToken) return;
       if (!result.useWebSpeech && result.audioBase64) {
-        emitPlayback({ activeSourceId: sourceId, status: 'playing' });
+        emitPlayback({ activeSourceId: sourceId, status: 'playing', progress: 0 });
         await playAudioUrlOnce(
           `data:${result.mimeType};base64,${result.audioBase64}`,
           myToken,
+          (frac) => {
+            if (myToken === playbackToken && playbackState.status === 'playing') {
+              emitPlayback({ activeSourceId: sourceId, status: 'playing', progress: frac });
+            }
+          },
         );
         if (myToken === playbackToken) {
-          emitPlayback({ activeSourceId: null, status: 'idle' });
+          emitPlayback({ activeSourceId: null, status: 'idle', progress: 1 });
           onEnd?.();
         }
         return;
@@ -267,7 +349,7 @@ export async function speakNarration(
 
   // 3) Zero-setup OS Web Speech API fallback
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-    emitPlayback({ activeSourceId: null, status: 'idle' });
+    emitPlayback({ activeSourceId: null, status: 'idle', progress: 0 });
     onEnd?.();
     return;
   }
@@ -281,16 +363,22 @@ export async function speakNarration(
     );
     if (match) utterance.voice = match;
   }
-  emitPlayback({ activeSourceId: sourceId, status: 'playing' });
+  emitPlayback({ activeSourceId: sourceId, status: 'playing', progress: 0 });
+  utterance.onboundary = (ev) => {
+    if (myToken === playbackToken && playbackState.status === 'playing' && clean.length > 0) {
+      const frac = Math.max(0, Math.min(0.98, ev.charIndex / clean.length));
+      emitPlayback({ activeSourceId: sourceId, status: 'playing', progress: frac });
+    }
+  };
   utterance.onend = () => {
     if (myToken === playbackToken) {
-      emitPlayback({ activeSourceId: null, status: 'idle' });
+      emitPlayback({ activeSourceId: null, status: 'idle', progress: 1 });
       onEnd?.();
     }
   };
   utterance.onerror = () => {
     if (myToken === playbackToken) {
-      emitPlayback({ activeSourceId: null, status: 'idle' });
+      emitPlayback({ activeSourceId: null, status: 'idle', progress: 0 });
       onEnd?.();
     }
   };

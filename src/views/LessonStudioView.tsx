@@ -54,8 +54,8 @@ const PIPELINE_STEPS = [
     detail: 'Orders concepts for delayed active recall (Learn -> Teach)',
   },
   {
-    title: 'Generate Animated Slide Decks & Scripts',
-    detail: 'Creates step-reveal points, synced narration scripts & source links',
+    title: 'Build Interactive Visual Explainer Scenes',
+    detail: 'Generates synced video beats, interactive diagrams, parameter labs & micro-checks',
   },
   {
     title: 'Calibrate Student & Spoiler-Free Mentor Prompts',
@@ -825,7 +825,7 @@ export function LessonStudioView({
                     <div className="space-y-3">
                       <div className="flex items-center justify-between">
                         <span className="text-[12px] font-semibold text-[#0F172A]">
-                          Animated Slide Deck ({slides.length})
+                          Interactive Explainer Scenes ({slides.length})
                         </span>
                         <button
                           type="button"
@@ -833,10 +833,35 @@ export function LessonStudioView({
                             setSlides((prev) => [
                               ...prev,
                               {
-                                title: `Slide ${prev.length + 1}`,
-                                steps: ['Key point'],
+                                title: `Scene ${prev.length + 1}`,
+                                keyTakeaway: '',
+                                visual: {
+                                  kind: 'timeline_sequence',
+                                  caption: `Scene ${prev.length + 1} — Process Breakdown`,
+                                  stages: [
+                                    {
+                                      id: 'st-1',
+                                      stepLabel: 'STEP 01',
+                                      title: 'Key Mechanism',
+                                      summary: 'Introduce the core causal relationship clearly.',
+                                      stateBadge: 'Setup',
+                                      tone: 'primary',
+                                    },
+                                  ],
+                                },
+                                beats: [
+                                  {
+                                    id: `beat-${prev.length + 1}-1`,
+                                    label: 'Core idea',
+                                    headline: 'Introduce the core mechanism',
+                                    explanation: 'Explain what physically happens before showing formulas.',
+                                    narration: 'Let us walk through the core mechanism step by step.',
+                                    highlightIds: ['st-1'],
+                                  },
+                                ],
+                                steps: ['Explain what physically happens before showing formulas.'],
                                 diagramCaption: '',
-                                narrationScript: '',
+                                narrationScript: 'Let us walk through the core mechanism step by step.',
                                 references: [],
                               },
                             ])
@@ -844,132 +869,334 @@ export function LessonStudioView({
                           className={`h-7 px-2.5 inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer ${NORDIC.secondaryBtn}`}
                         >
                           <Plus className="w-3 h-3" />
-                          <span>Add Slide</span>
+                          <span>Add Scene</span>
                         </button>
                       </div>
 
-                      {slides.map((slide, sIdx) => (
-                        <div
-                          key={sIdx}
-                          className="p-3.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg space-y-2.5"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] font-semibold text-[#2563EB] font-mono-tabular">
-                              Slide {sIdx + 1}
-                            </span>
-                            {slides.length > 1 && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setSlides((prev) => prev.filter((_, i) => i !== sIdx))
-                                }
-                                className="text-[#64748B] hover:text-[#CA3431] cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
-                          <input
-                            type="text"
-                            placeholder="Slide Headline"
-                            value={slide.title}
-                            onChange={(e) =>
-                              setSlides((prev) =>
-                                prev.map((s, i) =>
-                                  i === sIdx ? { ...s, title: e.target.value } : s,
-                                ),
-                              )
-                            }
-                            className="w-full h-8 px-2.5 bg-white border border-[#CBD5E1] rounded text-[12px] font-medium text-[#0F172A]"
-                          />
-                          <textarea
-                            rows={3}
-                            placeholder="Step-reveal bullet points (one step per line)"
-                            value={slide.steps.join('\n')}
-                            onChange={(e) =>
-                              setSlides((prev) =>
-                                prev.map((s, i) =>
-                                  i === sIdx
-                                    ? {
-                                        ...s,
-                                        steps: e.target.value
-                                          .split('\n')
-                                          .filter((l) => l.length > 0),
+                      {slides.map((slide, sIdx) => {
+                        const visualKind = slide.visual?.kind ?? 'timeline_sequence';
+                        const hasBeats = Array.isArray(slide.beats) && slide.beats.length > 0;
+
+                        return (
+                          <div
+                            key={sIdx}
+                            className="p-3.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg space-y-2.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <span className="text-[11px] font-semibold text-[#2563EB] font-mono-tabular">
+                                  Scene 0{sIdx + 1}
+                                </span>
+                                <span className="text-[10.5px] font-mono-tabular px-1.5 py-0.5 rounded bg-white border border-[#CBD5E1] text-[#475569]">
+                                  {visualKind.replace(/_/g, ' ')}
+                                </span>
+                                {slide.checkpoint && (
+                                  <span className="text-[10.5px] font-mono-tabular px-1.5 py-0.5 rounded bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D4ED8]">
+                                    Pause &amp; Predict
+                                  </span>
+                                )}
+                              </div>
+                              {slides.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSlides((prev) => prev.filter((_, i) => i !== sIdx))
+                                  }
+                                  className="text-[#64748B] hover:text-[#CA3431] cursor-pointer"
+                                  title="Delete scene"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+
+                            <input
+                              type="text"
+                              placeholder="Scene Headline"
+                              value={slide.title}
+                              onChange={(e) =>
+                                setSlides((prev) =>
+                                  prev.map((s, i) =>
+                                    i === sIdx ? { ...s, title: e.target.value } : s,
+                                  ),
+                                )
+                              }
+                              className="w-full h-8 px-2.5 bg-white border border-[#CBD5E1] rounded text-[12px] font-medium text-[#0F172A]"
+                            />
+
+                            <input
+                              type="text"
+                              placeholder="Key Takeaway (shown in Companion Rail)"
+                              value={slide.keyTakeaway ?? ''}
+                              onChange={(e) =>
+                                setSlides((prev) =>
+                                  prev.map((s, i) =>
+                                    i === sIdx ? { ...s, keyTakeaway: e.target.value } : s,
+                                  ),
+                                )
+                              }
+                              className="w-full h-8 px-2.5 bg-white border border-[#CBD5E1] rounded text-[12px] text-[#334155]"
+                            />
+
+                            {hasBeats ? (
+                              <div className="space-y-2 pt-1">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[11px] font-semibold text-[#475569]">
+                                    Synchronized Video Beats ({slide.beats!.length})
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSlides((prev) =>
+                                        prev.map((s, i) => {
+                                          if (i !== sIdx) return s;
+                                          const nextBeats = [
+                                            ...(s.beats ?? []),
+                                            {
+                                              id: `beat-${sIdx + 1}-${(s.beats?.length ?? 0) + 1}`,
+                                              label: `Beat ${(s.beats?.length ?? 0) + 1}`,
+                                              headline: 'New explanation beat',
+                                              explanation: 'Describe this visual step clearly.',
+                                              narration: 'Describe this visual step clearly.',
+                                            },
+                                          ];
+                                          return {
+                                            ...s,
+                                            beats: nextBeats,
+                                            steps: nextBeats.map((b) => b.explanation),
+                                          };
+                                        }),
+                                      )
+                                    }
+                                    className="text-[11px] font-medium text-[#2563EB] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Plus className="w-3 h-3" />
+                                    <span>Add Beat</span>
+                                  </button>
+                                </div>
+
+                                {slide.beats!.map((beat, bIdx) => (
+                                  <div
+                                    key={beat.id || bIdx}
+                                    className="p-2.5 bg-white border border-[#E2E8F0] rounded-md space-y-1.5"
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-[10.5px] font-mono-tabular font-semibold text-[#64748B]">
+                                        Beat 0{bIdx + 1}
+                                      </span>
+                                      {slide.beats!.length > 1 && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setSlides((prev) =>
+                                              prev.map((s, i) => {
+                                                if (i !== sIdx) return s;
+                                                const nextBeats = (s.beats ?? []).filter(
+                                                  (_, bi) => bi !== bIdx,
+                                                );
+                                                return {
+                                                  ...s,
+                                                  beats: nextBeats,
+                                                  steps: nextBeats.map((b) => b.explanation),
+                                                };
+                                              }),
+                                            )
+                                          }
+                                          className="text-[#94A3B8] hover:text-[#CA3431] cursor-pointer"
+                                          title="Remove beat"
+                                        >
+                                          <Trash2 className="w-3 h-3" />
+                                        </button>
+                                      )}
+                                    </div>
+                                    <input
+                                      type="text"
+                                      placeholder="Beat headline"
+                                      value={beat.headline}
+                                      onChange={(e) =>
+                                        setSlides((prev) =>
+                                          prev.map((s, i) => {
+                                            if (i !== sIdx) return s;
+                                            const nextBeats = (s.beats ?? []).map((b, bi) =>
+                                              bi === bIdx
+                                                ? { ...b, headline: e.target.value, label: e.target.value.slice(0, 24) }
+                                                : b,
+                                            );
+                                            return { ...s, beats: nextBeats };
+                                          }),
+                                        )
                                       }
-                                    : s,
-                                ),
-                              )
-                            }
-                            className="w-full p-2.5 bg-white border border-[#CBD5E1] rounded text-[12px] text-[#0F172A] resize-none"
-                          />
-                          <input
-                            type="text"
-                            placeholder="Visual diagram caption (optional)"
-                            value={slide.diagramCaption ?? ''}
-                            onChange={(e) =>
-                              setSlides((prev) =>
-                                prev.map((s, i) =>
-                                  i === sIdx
-                                    ? { ...s, diagramCaption: e.target.value }
-                                    : s,
-                                ),
-                              )
-                            }
-                            className="w-full h-8 px-2.5 bg-white border border-[#CBD5E1] rounded text-[12px] text-[#334155]"
-                          />
-                        </div>
-                      ))}
+                                      className="w-full h-7 px-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded text-[11.5px] font-medium text-[#0F172A]"
+                                    />
+                                    <textarea
+                                      rows={2}
+                                      placeholder="Beat explanation shown on stage & in notes"
+                                      value={beat.explanation}
+                                      onChange={(e) =>
+                                        setSlides((prev) =>
+                                          prev.map((s, i) => {
+                                            if (i !== sIdx) return s;
+                                            const nextBeats = (s.beats ?? []).map((b, bi) =>
+                                              bi === bIdx
+                                                ? { ...b, explanation: e.target.value }
+                                                : b,
+                                            );
+                                            return {
+                                              ...s,
+                                              beats: nextBeats,
+                                              steps: nextBeats.map((b) => b.explanation),
+                                            };
+                                          }),
+                                        )
+                                      }
+                                      className="w-full p-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded text-[11.5px] text-[#334155] resize-none"
+                                    />
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <textarea
+                                rows={3}
+                                placeholder="Step-reveal bullet points (one step per line)"
+                                value={slide.steps.join('\n')}
+                                onChange={(e) =>
+                                  setSlides((prev) =>
+                                    prev.map((s, i) =>
+                                      i === sIdx
+                                        ? {
+                                            ...s,
+                                            steps: e.target.value
+                                              .split('\n')
+                                              .filter((l) => l.length > 0),
+                                          }
+                                        : s,
+                                    ),
+                                  )
+                                }
+                                className="w-full p-2.5 bg-white border border-[#CBD5E1] rounded text-[12px] text-[#0F172A] resize-none"
+                              />
+                            )}
+
+                            <input
+                              type="text"
+                              placeholder="Visual stage caption (optional)"
+                              value={slide.visual?.caption ?? slide.diagramCaption ?? ''}
+                              onChange={(e) =>
+                                setSlides((prev) =>
+                                  prev.map((s, i) =>
+                                    i === sIdx
+                                      ? {
+                                          ...s,
+                                          diagramCaption: e.target.value,
+                                          visual: s.visual
+                                            ? { ...s.visual, caption: e.target.value }
+                                            : s.visual,
+                                        }
+                                      : s,
+                                  ),
+                                )
+                              }
+                              className="w-full h-8 px-2.5 bg-white border border-[#CBD5E1] rounded text-[12px] text-[#334155]"
+                            />
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
 
                   {editorTab === 'script' && (
                     <div className="space-y-3">
-                      {slides.map((slide, sIdx) => (
-                        <div
-                          key={sIdx}
-                          className="p-3.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg space-y-2"
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className="text-[12px] font-semibold text-[#0F172A]">
-                              Slide {sIdx + 1}: {slide.title}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handlePreviewSlideVoice(sIdx, slide.narrationScript)
-                              }
-                              className={`h-7 px-2.5 inline-flex items-center gap-1.5 text-[11px] font-medium cursor-pointer ${NORDIC.secondaryBtn}`}
-                            >
-                              {speakingSlideIdx === sIdx ? (
-                                <>
-                                  <Square className="w-3 h-3 text-[#E11D48]" />
-                                  <span>Stop</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Volume2 className="w-3 h-3 text-[#2563EB]" />
-                                  <span>Preview TTS</span>
-                                </>
-                              )}
-                            </button>
+                      {slides.map((slide, sIdx) => {
+                        const hasBeats = Array.isArray(slide.beats) && slide.beats.length > 0;
+                        const combinedScript = hasBeats
+                          ? slide.beats!.map((b) => b.narration).join(' ')
+                          : slide.narrationScript;
+
+                        return (
+                          <div
+                            key={sIdx}
+                            className="p-3.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg space-y-2.5"
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className="text-[12px] font-semibold text-[#0F172A]">
+                                Scene 0{sIdx + 1}: {slide.title}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handlePreviewSlideVoice(sIdx, combinedScript)
+                                }
+                                className={`h-7 px-2.5 inline-flex items-center gap-1.5 text-[11px] font-medium cursor-pointer ${NORDIC.secondaryBtn}`}
+                              >
+                                {speakingSlideIdx === sIdx ? (
+                                  <>
+                                    <Square className="w-3 h-3 text-[#E11D48]" />
+                                    <span>Stop</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Volume2 className="w-3 h-3 text-[#2563EB]" />
+                                    <span>Preview TTS</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+
+                            {hasBeats ? (
+                              <div className="space-y-2">
+                                {slide.beats!.map((beat, bIdx) => (
+                                  <div key={beat.id || bIdx} className="space-y-1">
+                                    <label className="text-[11px] font-medium text-[#475569] block">
+                                      Beat 0{bIdx + 1} · {beat.headline}
+                                    </label>
+                                    <textarea
+                                      rows={2}
+                                      placeholder="Spoken voiceover for this beat..."
+                                      value={beat.narration}
+                                      onChange={(e) =>
+                                        setSlides((prev) =>
+                                          prev.map((s, i) => {
+                                            if (i !== sIdx) return s;
+                                            const nextBeats = (s.beats ?? []).map((b, bi) =>
+                                              bi === bIdx
+                                                ? { ...b, narration: e.target.value }
+                                                : b,
+                                            );
+                                            return {
+                                              ...s,
+                                              beats: nextBeats,
+                                              narrationScript: nextBeats
+                                                .map((b) => b.narration)
+                                                .join(' '),
+                                            };
+                                          }),
+                                        )
+                                      }
+                                      className="w-full p-2 bg-white border border-[#CBD5E1] rounded text-[12px] leading-relaxed text-[#0F172A] resize-none"
+                                    />
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <textarea
+                                rows={4}
+                                placeholder="Synced narration voiceover script for this scene..."
+                                value={slide.narrationScript}
+                                onChange={(e) =>
+                                  setSlides((prev) =>
+                                    prev.map((s, i) =>
+                                      i === sIdx
+                                        ? { ...s, narrationScript: e.target.value }
+                                        : s,
+                                    ),
+                                  )
+                                }
+                                className="w-full p-2.5 bg-white border border-[#CBD5E1] rounded text-[12px] leading-relaxed text-[#0F172A] resize-none"
+                              />
+                            )}
                           </div>
-                          <textarea
-                            rows={4}
-                            placeholder="Synced narration voiceover script for this slide..."
-                            value={slide.narrationScript}
-                            onChange={(e) =>
-                              setSlides((prev) =>
-                                prev.map((s, i) =>
-                                  i === sIdx
-                                    ? { ...s, narrationScript: e.target.value }
-                                    : s,
-                                ),
-                              )
-                            }
-                            className="w-full p-2.5 bg-white border border-[#CBD5E1] rounded text-[12px] leading-relaxed text-[#0F172A] resize-none"
-                          />
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
 

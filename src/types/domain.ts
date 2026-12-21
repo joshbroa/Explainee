@@ -195,8 +195,172 @@ export interface SlideReference {
   url?: string;
 }
 
+export type SceneVisualKind =
+  | 'mechanism'
+  | 'interactive_graph'
+  | 'equation_walkthrough'
+  | 'compare_matrix'
+  | 'timeline_sequence'
+  | 'layered_anatomy';
+
+export type SceneVisualTone = 'primary' | 'accent' | 'positive' | 'caution' | 'danger' | 'neutral';
+
+export interface SceneNode {
+  id: string;
+  label: string;
+  sublabel?: string;
+  detail?: string;
+  x?: number;
+  y?: number;
+  tone?: SceneVisualTone;
+}
+
+export interface SceneEdge {
+  id?: string;
+  from: string;
+  to: string;
+  label?: string;
+  animated?: boolean;
+  dashed?: boolean;
+}
+
+export interface SceneSliderParam {
+  key: string;
+  label: string;
+  symbol?: string;
+  unit?: string;
+  min: number;
+  max: number;
+  step: number;
+  defaultValue: number;
+}
+
+export interface SceneGraphCurve {
+  id: string;
+  label: string;
+  expression: string;
+  tone?: 'primary' | 'accent' | 'positive' | 'caution';
+  dashed?: boolean;
+}
+
+export interface SceneGraphMarker {
+  id: string;
+  xExpr: string;
+  label: string;
+  detail?: string;
+}
+
+export interface SceneEquationTerm {
+  id: string;
+  symbol: string;
+  name: string;
+  unit?: string;
+  role: string;
+  increaseEffect?: string;
+  tone?: SceneVisualTone;
+}
+
+export interface SceneCompareMetric {
+  label: string;
+  value: number;
+  display: string;
+}
+
+export interface SceneCompareItem {
+  id: string;
+  title: string;
+  tag?: string;
+  summary: string;
+  metrics?: SceneCompareMetric[];
+  bullets: string[];
+  tone?: 'primary' | 'positive' | 'caution' | 'danger';
+}
+
+export interface SceneTimelineStage {
+  id: string;
+  stepLabel: string;
+  title: string;
+  summary: string;
+  stateBadge?: string;
+  tone?: 'primary' | 'accent' | 'positive' | 'caution';
+}
+
+export interface SceneLayer {
+  id: string;
+  label: string;
+  summary: string;
+  detail: string;
+  metric?: string;
+  tone?: SceneVisualTone;
+}
+
+export interface SceneVisualSpec {
+  kind: SceneVisualKind;
+  caption?: string;
+  // mechanism
+  nodes?: SceneNode[];
+  edges?: SceneEdge[];
+  // interactive_graph
+  xLabel?: string;
+  yLabel?: string;
+  xMin?: number;
+  xMax?: number;
+  yMin?: number;
+  yMax?: number;
+  showFringeStrip?: boolean;
+  params?: SceneSliderParam[];
+  curves?: SceneGraphCurve[];
+  markers?: SceneGraphMarker[];
+  readoutFormula?: string;
+  readoutLabel?: string;
+  readoutUnit?: string;
+  // equation_walkthrough
+  formulaDisplay?: string;
+  terms?: SceneEquationTerm[];
+  workedSubstitution?: string;
+  // compare_matrix
+  columns?: SceneCompareItem[];
+  // timeline_sequence
+  stages?: SceneTimelineStage[];
+  conservedNote?: string;
+  // layered_anatomy
+  layers?: SceneLayer[];
+  layerStyle?: 'stacked' | 'concentric';
+}
+
+export interface SceneBeat {
+  id: string;
+  label: string;
+  headline: string;
+  explanation: string;
+  narration: string;
+  highlightIds?: string[];
+  paramPreset?: Record<string, number>;
+  callout?: string;
+  durationSec?: number;
+}
+
+export interface SceneCheckpoint {
+  prompt: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+}
+
+export interface SceneDeepDive {
+  intuition?: string;
+  pitfall?: string;
+  workedExample?: string;
+}
+
 export interface AnimatedSlide {
   title: string;
+  subtitle?: string;
+  keyTakeaway?: string;
+  visual?: SceneVisualSpec;
+  beats?: SceneBeat[];
+  checkpoint?: SceneCheckpoint;
+  deepDive?: SceneDeepDive;
   steps: string[];
   diagramCaption?: string;
   narrationScript: string;

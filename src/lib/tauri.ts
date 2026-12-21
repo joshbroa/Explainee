@@ -491,30 +491,477 @@ export async function generateLessonAutonomously(
   const concepts: ConceptRecord[] = [];
   for (let i = 0; i < titles.length; i++) {
     const title = titles[i];
+    const demoSlides =
+      i === 0
+        ? [
+            {
+              title: `How ${input.lessonTitle} Emerges Step by Step`,
+              subtitle: 'Trace the causal chain from coherent input to sharp observable pattern.',
+              keyTakeaway: `${input.lessonTitle} emerges when coherent contributions travel distinct paths and combine according to their exact phase alignment.`,
+              visual: {
+                kind: 'mechanism',
+                caption: `Causal mechanism model — ${input.lessonTitle}`,
+                nodes: [
+                  {
+                    id: 'n-source',
+                    label: 'Coherent Input',
+                    sublabel: 'Stage 01',
+                    detail:
+                      'Contributions begin with a fixed phase relationship so downstream path shifts stay measurable.',
+                    x: 16,
+                    y: 50,
+                    tone: 'primary',
+                  },
+                  {
+                    id: 'n-geom',
+                    label: 'Geometry / Spacing',
+                    sublabel: 'Stage 02',
+                    detail:
+                      'Physical spacing introduces a controlled path difference Δx between neighbouring elements.',
+                    x: 40,
+                    y: 28,
+                    tone: 'accent',
+                  },
+                  {
+                    id: 'n-phase',
+                    label: 'Phase Alignment',
+                    sublabel: 'Stage 03',
+                    detail:
+                      'Whole-cycle shifts align peaks constructively; half-cycle shifts cancel destructively.',
+                    x: 63,
+                    y: 68,
+                    tone: 'caution',
+                  },
+                  {
+                    id: 'n-out',
+                    label: 'Sharp Maxima',
+                    sublabel: 'Stage 04',
+                    detail:
+                      'Superposition across many elements concentrates intensity into crisp, measurable peaks.',
+                    x: 85,
+                    y: 46,
+                    tone: 'positive',
+                  },
+                ],
+                edges: [
+                  { id: 'e1', from: 'n-source', to: 'n-geom', label: 'enters', animated: true },
+                  { id: 'e2', from: 'n-geom', to: 'n-phase', label: 'path Δx', animated: true },
+                  { id: 'e3', from: 'n-phase', to: 'n-out', label: 'superposes', animated: true },
+                ],
+              },
+              beats: [
+                {
+                  id: 'b1',
+                  label: 'Coherent input',
+                  headline: 'Start with a stable coherent reference',
+                  explanation:
+                    'Every element begins in step so any later phase difference comes purely from geometry.',
+                  narration: `Welcome to ${input.lessonTitle}. Notice first how the system begins with a coherent input establishing a stable reference.`,
+                  highlightIds: ['n-source', 'e1'],
+                  callout: 'Fixed initial phase',
+                },
+                {
+                  id: 'b2',
+                  label: 'Path difference',
+                  headline: 'Geometry creates a predictable path shift',
+                  explanation:
+                    'Outgoing rays at angle θ travel slightly different distances depending on element spacing.',
+                  narration:
+                    'Next, the physical geometry introduces a controlled path difference between neighbouring rays.',
+                  highlightIds: ['n-geom', 'e2'],
+                  callout: 'Path shift Δx = d sin(θ)',
+                },
+                {
+                  id: 'b3',
+                  label: 'Phase condition',
+                  headline: 'Whole-cycle alignment reinforces amplitude',
+                  explanation:
+                    'When Δx matches an exact integer number of wavelengths, waves arrive in phase and amplify.',
+                  narration:
+                    'When that path shift equals a whole number of wavelengths, contributions align in phase and reinforce strongly.',
+                  highlightIds: ['n-phase', 'e3'],
+                  callout: 'In phase → Reinforce',
+                },
+                {
+                  id: 'b4',
+                  label: 'Sharp output',
+                  headline: 'Multi-element superposition sharpens every peak',
+                  explanation:
+                    'Even slight angular offsets cause rapid cancellation across many slits, leaving narrow bright bands.',
+                  narration:
+                    'Finally, superposition across the full array sharpens those maxima into crisp, measurable peaks.',
+                  highlightIds: ['n-out'],
+                  callout: 'Razor-sharp maxima',
+                },
+              ],
+              checkpoint: {
+                prompt:
+                  'What happens when neighbouring contributions arrive half a wavelength out of phase?',
+                options: [
+                  'They reinforce into a taller bright maximum',
+                  'They cancel destructively, producing a dark minimum',
+                  'Their wavelength immediately doubles',
+                  'The central peak shifts sideways',
+                ],
+                correctIndex: 1,
+                explanation:
+                  'A half-wavelength path difference aligns crests with troughs so their displacements sum to zero.',
+              },
+              deepDive: {
+                intuition:
+                  'Picture rows of musicians clapping in unison: exact timing builds a sharp pulse, while tiny offsets quickly wash it out.',
+                pitfall:
+                  'Never write "waves overlap and make bright spots" without naming the exact phase or path-difference condition.',
+                workedExample: 'Δx = 1.0 λ → constructive peak; Δx = 0.5 λ → destructive zero.',
+              },
+              steps: [
+                'Start with a coherent reference input.',
+                'Geometry introduces a controlled path difference.',
+                'Integer-wavelength path differences reinforce in phase.',
+                'Multi-element superposition sharpens every peak.',
+              ],
+              diagramCaption: `Causal mechanism model — ${input.lessonTitle}`,
+              narrationScript: `Let's explore ${input.lessonTitle} step by step from coherent input to sharp maxima.`,
+              references: [
+                {
+                  kind: 'external_url',
+                  label: 'OpenStax Reference Guide',
+                  url: 'https://openstax.org/subjects/science',
+                },
+              ],
+            },
+            {
+              title: 'Live Parameter Lab: Explore Fringe & Peak Spacing',
+              subtitle: 'Drag the sliders below to observe how spacing d and wavelength λ reshape the pattern live.',
+              keyTakeaway:
+                'Reducing spacing d or increasing wavelength λ spreads peaks wider; raising sharpness N narrows each peak without moving it.',
+              visual: {
+                kind: 'interactive_graph',
+                caption: 'Real-time intensity & screen fringe simulator',
+                xLabel: 'Angle / Screen Coordinate (x)',
+                yLabel: 'Normalized Intensity',
+                xMin: -3,
+                xMax: 3,
+                yMin: 0,
+                yMax: 1.15,
+                showFringeStrip: true,
+                params: [
+                  { key: 'd', label: 'Spacing', symbol: 'd', unit: 'μm', min: 0.6, max: 2.4, step: 0.1, defaultValue: 1.2 },
+                  { key: 'lam', label: 'Wavelength', symbol: 'λ', unit: 'μm', min: 0.4, max: 1.4, step: 0.05, defaultValue: 0.65 },
+                  { key: 'sharp', label: 'Sharpness', symbol: 'N', unit: '', min: 1, max: 5, step: 1, defaultValue: 2 },
+                ],
+                curves: [
+                  {
+                    id: 'c-int',
+                    label: 'Superposed Intensity',
+                    expression: 'pow(cos(pi * d * x / lam), 2 * sharp) * exp(-0.14 * x * x)',
+                    tone: 'primary',
+                  },
+                  {
+                    id: 'c-env',
+                    label: 'Diffraction Envelope',
+                    expression: 'exp(-0.14 * x * x)',
+                    tone: 'accent',
+                    dashed: true,
+                  },
+                ],
+                markers: [
+                  { id: 'm0', xExpr: '0', label: 'n = 0 Central' },
+                  { id: 'm1', xExpr: 'lam / d', label: 'n = 1 Peak' },
+                  { id: 'm2', xExpr: '2 * lam / d', label: 'n = 2 Peak' },
+                ],
+                readoutLabel: '1st Peak Ratio (λ/d)',
+                readoutFormula: 'lam / d',
+                readoutUnit: 'rad',
+              },
+              beats: [
+                {
+                  id: 'lab-1',
+                  label: 'Central maximum',
+                  headline: 'The central peak stays locked at x = 0',
+                  explanation:
+                    'At the centre, path difference is zero for every wavelength and spacing, so n = 0 never shifts.',
+                  narration:
+                    'In this live lab, notice the bright central peak at zero flanked symmetrically by the first and second order maxima.',
+                  highlightIds: ['m0', 'c-int'],
+                  paramPreset: { d: 1.2, lam: 0.65, sharp: 2 },
+                  callout: 'n = 0 stays fixed at centre',
+                },
+                {
+                  id: 'lab-2',
+                  label: 'Smaller spacing d',
+                  headline: 'Shrinking d pushes peaks wider apart',
+                  explanation:
+                    'Watch n = 1 and n = 2 slide outward as d decreases: a steeper angle is required to accumulate one full wavelength.',
+                  narration:
+                    'Watch the markers slide outward when spacing d drops — finer spacing always spreads the maxima wider.',
+                  highlightIds: ['m1', 'm2'],
+                  paramPreset: { d: 0.8, lam: 0.65, sharp: 2 },
+                  callout: 'Smaller d → wider spread',
+                },
+                {
+                  id: 'lab-3',
+                  label: 'Higher sharpness N',
+                  headline: 'More slits sharpen peaks without moving them',
+                  explanation:
+                    'Raising N crushes intermediate intensity while keeping exact peak locations pinned at λ/d.',
+                  narration:
+                    'Increasing sharpness N narrows every bright fringe dramatically while leaving peak positions untouched. Try dragging the sliders yourself!',
+                  highlightIds: ['c-int', 'c-env'],
+                  paramPreset: { d: 1.2, lam: 0.9, sharp: 4 },
+                  callout: 'Drag sliders to test extremes',
+                },
+              ],
+              checkpoint: {
+                prompt:
+                  'If you increase wavelength λ while holding spacing d fixed, how do the n = 1 and n = 2 maxima move?',
+                options: [
+                  'They pull closer to the central maximum',
+                  'They spread farther away from the central maximum',
+                  'Only the n = 0 central peak shifts sideways',
+                  'Peak positions remain completely unchanged',
+                ],
+                correctIndex: 1,
+                explanation:
+                  'Peak positions scale with λ / d, so a longer wavelength pushes every non-zero order outward.',
+              },
+              deepDive: {
+                intuition:
+                  'Try moving λ and d in opposite directions — both increase the ratio λ/d and widen the fringe spacing.',
+                pitfall:
+                  'Remember that the central n = 0 maximum never shifts with λ because Δx = 0 at θ = 0.',
+              },
+              steps: [
+                'Central maximum stays fixed at x = 0.',
+                'Shrinking spacing d spreads non-zero peaks wider.',
+                'Raising N sharpens peaks without moving their positions.',
+              ],
+              diagramCaption: 'Real-time intensity & screen fringe simulator',
+              narrationScript:
+                'Explore live how spacing, wavelength, and slit count transform the observed pattern.',
+              references: [
+                {
+                  kind: 'external_url',
+                  label: 'OpenStax Wave Optics',
+                  url: 'https://openstax.org/subjects/science',
+                },
+              ],
+            },
+          ]
+        : i === 1
+          ? [
+              {
+                title: 'Formula Anatomy: Every Symbol Has a Physical Role',
+                subtitle: 'Click any symbol to inspect its unit, physical meaning, and scaling effect.',
+                keyTakeaway:
+                  'Reading d·sin(θ) = n·λ as "geometric path difference equals integer wave cycles" makes scaling predictions effortless.',
+                visual: {
+                  kind: 'equation_walkthrough',
+                  caption: 'Interactive formula breakdown',
+                  formulaDisplay: 'd · sin(θ) = n · λ',
+                  terms: [
+                    {
+                      id: 't-d',
+                      symbol: 'd',
+                      name: 'Slit Spacing',
+                      unit: 'm',
+                      role: 'Distance between adjacent slits (d = 1 / N from lines per metre).',
+                      increaseEffect: 'Larger d packs maxima closer together at smaller angles.',
+                      tone: 'primary',
+                    },
+                    {
+                      id: 't-th',
+                      symbol: 'sin(θ)',
+                      name: 'Angular Projection',
+                      unit: 'ratio',
+                      role: 'Projects spacing d onto the outgoing ray to yield path difference Δx.',
+                      increaseEffect: 'Bounded by sin(θ) ≤ 1, capping the maximum observable order.',
+                      tone: 'accent',
+                    },
+                    {
+                      id: 't-n',
+                      symbol: 'n',
+                      name: 'Order Integer',
+                      unit: '0, 1, 2…',
+                      role: 'Exact whole number of wavelengths separating adjacent rays.',
+                      increaseEffect: 'Must be an integer; highest order is floor(d / λ).',
+                      tone: 'positive',
+                    },
+                    {
+                      id: 't-lam',
+                      symbol: 'λ',
+                      name: 'Wavelength',
+                      unit: 'm',
+                      role: 'Spatial period of one complete oscillation.',
+                      increaseEffect: 'Longer λ pushes each non-zero order to wider angles.',
+                      tone: 'caution',
+                    },
+                  ],
+                  workedSubstitution: 'd = 2.0×10⁻⁶ m, λ = 5.0×10⁻⁷ m → n_max = floor(d / λ) = 4',
+                },
+                beats: [
+                  {
+                    id: 'eq1',
+                    label: 'Geometric path',
+                    headline: 'd · sin(θ) measures exact path difference',
+                    explanation:
+                      'The left-hand side captures purely how much farther one ray travels than its neighbour.',
+                    narration:
+                      'Read the left-hand side as physical geometry: d times sine theta is the extra path length between adjacent rays.',
+                    highlightIds: ['t-d', 't-th'],
+                    callout: 'LHS = physical path shift',
+                  },
+                  {
+                    id: 'eq2',
+                    label: 'Integer cycles',
+                    headline: 'n · λ enforces constructive alignment',
+                    explanation:
+                      'Maxima form only when path difference matches an exact integer multiple of wavelength.',
+                    narration:
+                      'The right-hand side enforces whole-cycle alignment so every ray reinforces in phase.',
+                    highlightIds: ['t-n', 't-lam'],
+                    callout: 'RHS = integer wavelengths',
+                  },
+                  {
+                    id: 'eq3',
+                    label: 'Order ceiling',
+                    headline: 'sin(θ) ≤ 1 gives n_max = floor(d / λ)',
+                    explanation:
+                      'Never round up: if d / λ = 3.9, n = 4 would require sin(θ) > 1 which is impossible.',
+                    narration:
+                      'Because sine theta cannot exceed one, dividing d by lambda and rounding down gives the highest possible order.',
+                    highlightIds: ['t-th', 't-n'],
+                    callout: 'Always round down n_max',
+                  },
+                ],
+                checkpoint: {
+                  prompt: 'If d / λ = 3.9, what is the maximum observable order n on one side?',
+                  options: ['4', '3', '3.9', '7'],
+                  correctIndex: 1,
+                  explanation: 'At n = 4, sin(θ) would exceed 1, so you must always round down to n = 3.',
+                },
+                deepDive: {
+                  intuition: 'Equations are physical balance statements — read what each side represents physically.',
+                  pitfall: 'Always convert lines/mm into metres via d = 1 / (lines_per_mm × 1000).',
+                },
+                steps: [
+                  'Read d·sin(θ) as geometric path difference.',
+                  'Read n·λ as whole-cycle phase alignment.',
+                  'Use sin(θ) ≤ 1 and round down for n_max.',
+                ],
+                diagramCaption: 'Interactive formula breakdown',
+                narrationScript: 'Connect each symbol in the equation directly to its physical meaning and scaling effect.',
+                references: [
+                  {
+                    kind: 'external_url',
+                    label: 'OpenStax Reference Guide',
+                    url: 'https://openstax.org/subjects/science',
+                  },
+                ],
+              },
+            ]
+          : [
+              {
+                title: `${title} — Diagnostic Reasoning Sequence`,
+                subtitle: 'Apply a crisp 4-step protocol to unfamiliar exam scenarios.',
+                keyTakeaway:
+                  'Pin conserved quantities first, translate wording accurately into parameter shifts, and verify boundary cases.',
+                visual: {
+                  kind: 'timeline_sequence',
+                  caption: `4-stage diagnostic workflow for ${title}`,
+                  stages: [
+                    {
+                      id: 's1',
+                      stepLabel: 'STEP 01',
+                      title: 'Pin the Invariant',
+                      summary: 'State which variable stays strictly constant in the modified setup.',
+                      stateBadge: 'Conserved',
+                      tone: 'primary',
+                    },
+                    {
+                      id: 's2',
+                      stepLabel: 'STEP 02',
+                      title: 'Isolate Change',
+                      summary: 'Translate text wording into the exact directional change of the input parameter.',
+                      stateBadge: 'Perturbed',
+                      tone: 'accent',
+                    },
+                    {
+                      id: 's3',
+                      stepLabel: 'STEP 03',
+                      title: 'Trace Outcome',
+                      summary: 'Link the change through the governing principle to predict the observable shift.',
+                      stateBadge: 'Mechanism',
+                      tone: 'caution',
+                    },
+                    {
+                      id: 's4',
+                      stepLabel: 'STEP 04',
+                      title: 'Verify Limit',
+                      summary: 'Double-check central order invariance and physical bounds before concluding.',
+                      stateBadge: 'Verified',
+                      tone: 'positive',
+                    },
+                  ],
+                  conservedNote:
+                    'Total wave energy is conserved and redistributed; central n = 0 position stays fixed.',
+                },
+                beats: [
+                  {
+                    id: 'ts1',
+                    label: 'Lock invariant',
+                    headline: 'Identify what stays constant first',
+                    explanation: 'Separating conserved quantities from changing variables eliminates confusion.',
+                    narration: `To master ${title}, always start by pinning down what stays constant in the scenario.`,
+                    highlightIds: ['s1'],
+                    callout: 'Constant first',
+                  },
+                  {
+                    id: 'ts2',
+                    label: 'Trace change',
+                    headline: 'Translate scenario wording into exact parameters',
+                    explanation: 'Watch out for inverse phrasing like "more lines per mm" meaning smaller d.',
+                    narration: 'Next, translate the scenario wording carefully into the exact parameter change.',
+                    highlightIds: ['s2', 's3'],
+                    callout: 'Check inverse wording',
+                  },
+                  {
+                    id: 'ts3',
+                    label: 'Verify bounds',
+                    headline: 'Confirm edge cases and state concisely',
+                    explanation: 'Verify limits and deliver a tight, mark-dense explanation with zero filler.',
+                    narration: 'Finally, verify boundary limits so your explanation earns full marks cleanly.',
+                    highlightIds: ['s4'],
+                    callout: 'Ready to teach',
+                  },
+                ],
+                deepDive: {
+                  intuition: 'Constant → Changed → Consequence is the fastest path to a full-mark explanation.',
+                  pitfall: 'Do not confuse lines per millimetre (N) with slit separation (d = 1/N).',
+                },
+                steps: [
+                  'Pin the conserved quantity first.',
+                  'Translate wording into exact parameter shifts.',
+                  'Verify boundary limits and explain concisely.',
+                ],
+                diagramCaption: `4-stage diagnostic workflow for ${title}`,
+                narrationScript: `Follow a crisp 4-stage reasoning sequence to handle exam twists in ${title}.`,
+                references: [
+                  {
+                    kind: 'external_url',
+                    label: 'OpenStax Reference Guide',
+                    url: 'https://openstax.org/subjects/science',
+                  },
+                ],
+              },
+            ];
+
     const c = await createConcept({
       lessonId: lesson.id,
       title,
       teachingGoal:
         'Explain the core mechanism concisely without jargon or relying on memorized formulas.',
-      slideDeckJson: JSON.stringify([
-        {
-          title: `${title} — Visual Breakdown`,
-          steps: [
-            'Identify the interacting variables and physical setup.',
-            'Trace the cause-and-effect chain step by step.',
-            'Verify the boundary case where the effect peaks or vanishes.',
-          ],
-          diagramCaption: `Interactive step diagram for ${title}`,
-          narrationScript: `Let's walk through ${title}. Focus on why each step follows directly from the physical geometry before looking at any equations.`,
-          references: [
-            {
-              kind: 'external_url',
-              label: 'OpenStax Reference Guide',
-              url: 'https://openstax.org/subjects/science',
-            },
-          ],
-        },
-      ]),
+      slideDeckJson: JSON.stringify(demoSlides),
       studentPromptContext: `Challenge vague statements about ${title} and ask why the observed effect occurs.`,
       mentorPromptContext:
         'Guide the learner Socratically without ever revealing mark-scheme equations or unexplained criteria.',

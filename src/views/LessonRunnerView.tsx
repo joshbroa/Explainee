@@ -471,15 +471,21 @@ export function LessonRunnerView({
     );
   }
 
-  // LEARN STEP: Screen 5 — Animated Slide Player + Sources & References
+  // LEARN STEP: Screen 5 — Interactive Visual Explainer Player + Companion Rail
   if (activeStep.mode === 'learn') {
     const nextStep = session.steps[session.currentStepIndex + 1];
+    const compactNextLabel = nextStep
+      ? nextStep.mode === 'teach'
+        ? `Teach C${nextStep.conceptIndex}`
+        : `Learn C${nextStep.conceptIndex}`
+      : 'Finish Lesson';
     return (
       <LessonLearningView
         concept={activeConcept}
         conceptIndex={activeStep.conceptIndex}
         settings={settings}
-        nextStepLabel={nextStep ? nextStep.fullLabel : 'Finish Lesson'}
+        nextStepLabel={compactNextLabel}
+        nextStepTooltip={nextStep ? nextStep.fullLabel : 'Complete Lesson'}
         onBootstrapChange={onBootstrapChange}
         onCompleteLearnStep={handleAdvanceStep}
       />

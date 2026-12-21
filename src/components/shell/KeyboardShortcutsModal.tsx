@@ -25,6 +25,16 @@ const SHORTCUT_GROUPS: Array<{
     ],
   },
   {
+    title: 'Interactive Explainer Player (Learn Mode)',
+    items: [
+      { keys: ['Space'], label: 'Play or pause the interactive explainer' },
+      { keys: ['←'], label: 'Step back to the previous beat or scene' },
+      { keys: ['→'], label: 'Advance to the next beat or scene' },
+      { keys: ['C'], label: 'Toggle synchronized closed captions' },
+      { keys: ['T'], label: 'Toggle Theater Mode (expand visual stage)' },
+    ],
+  },
+  {
     title: 'Teaching Arena & Whiteboard',
     items: [
       { keys: ['Alt', 'W'], label: 'Expand / swap Whiteboard and Student Chat' },
