@@ -25,13 +25,12 @@ const SHORTCUT_GROUPS: Array<{
     ],
   },
   {
-    title: 'Interactive Explainer Player (Learn Mode)',
+    title: 'Animated Explainer Player (Learn Mode)',
     items: [
-      { keys: ['Space'], label: 'Play or pause the interactive explainer' },
-      { keys: ['←'], label: 'Step back to the previous beat or scene' },
-      { keys: ['→'], label: 'Advance to the next beat or scene' },
-      { keys: ['C'], label: 'Toggle synchronized closed captions' },
-      { keys: ['T'], label: 'Toggle Theater Mode (expand visual stage)' },
+      { keys: ['Space'], label: 'Play or pause the animated explainer video' },
+      { keys: ['←'], label: 'Step back to the previous segment' },
+      { keys: ['→'], label: 'Advance to the next segment' },
+      { keys: ['T'], label: 'Toggle Theater Mode (hide / show Transcript)' },
     ],
   },
   {
