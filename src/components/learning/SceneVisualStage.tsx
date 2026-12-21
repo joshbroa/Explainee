@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { sfx } from '../../audio/sfx';
+import { MathBlock, MathInline, MathText } from '../common/MathText';
 import { evaluateMathExpression } from '../../lib/slideDeck';
 import {
   SceneBeat,
@@ -1032,17 +1033,15 @@ function EquationVideoScene({
 
   return (
     <div className="w-full h-full flex flex-col items-center justify-center gap-5 px-4">
-      {/* Centerpiece Formula */}
+      {/* Centerpiece Formula (Full KaTeX Math Rendering) */}
       <motion.div
         initial={isMinimalMotion ? false : { opacity: 0, scale: 0.96 }}
         animate={{ opacity: 1, scale: 1 }}
         transition={{ duration: 0.28 }}
-        className="text-center space-y-4 w-full max-w-2xl"
+        className="text-center space-y-4 w-full max-w-3xl"
       >
         {visual.formulaDisplay && (
-          <div className="text-[30px] md:text-[36px] font-bold text-[#0F172A] font-mono-tabular tracking-tight select-text">
-            {visual.formulaDisplay}
-          </div>
+          <MathBlock formula={visual.formulaDisplay} className="text-[#0F172A]" />
         )}
 
         <div className="flex items-center justify-center flex-wrap gap-2">
@@ -1065,11 +1064,8 @@ function EquationVideoScene({
                   boxShadow: isHighlighted ? `0 0 0 2px ${palette.badgeBg}` : undefined,
                 }}
               >
-                <span
-                  className="text-[14px] font-bold font-mono-tabular"
-                  style={{ color: palette.text }}
-                >
-                  {term.symbol}
+                <span className="text-[14px] font-semibold" style={{ color: palette.text }}>
+                  <MathInline expr={term.symbol} />
                 </span>
                 <span className="text-[12.5px] font-medium text-[#0F172A]">{term.name}</span>
               </button>
@@ -1088,15 +1084,15 @@ function EquationVideoScene({
           className="w-full max-w-2xl bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg p-4 grid grid-cols-1 md:grid-cols-2 gap-4"
         >
           <div className="space-y-1">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <span
-                className="px-2 py-0.5 rounded font-mono-tabular text-[12px] font-bold"
+                className="px-2 py-0.5 rounded text-[13px] font-semibold"
                 style={{
                   backgroundColor: getTone(focusedTerm.tone).fill,
                   color: getTone(focusedTerm.tone).text,
                 }}
               >
-                {focusedTerm.symbol}
+                <MathInline expr={focusedTerm.symbol} />
               </span>
               <span className="text-[13px] font-semibold text-[#0F172A]">
                 {focusedTerm.name}
@@ -1107,7 +1103,9 @@ function EquationVideoScene({
                 </span>
               )}
             </div>
-            <p className="text-[12.5px] text-[#334155] leading-relaxed">{focusedTerm.role}</p>
+            <p className="text-[12.5px] text-[#334155] leading-relaxed">
+              <MathText text={focusedTerm.role} />
+            </p>
           </div>
 
           <div className="md:border-l md:border-[#E2E8F0] md:pl-4 space-y-1">
@@ -1115,17 +1113,23 @@ function EquationVideoScene({
               Scaling Effect
             </div>
             <p className="text-[12.5px] text-[#334155] leading-relaxed">
-              {focusedTerm.increaseEffect ||
-                `Increasing ${focusedTerm.symbol} directly shifts the balance of the relationship.`}
+              <MathText
+                text={
+                  focusedTerm.increaseEffect ||
+                  `Increasing ${focusedTerm.symbol} directly shifts the balance of the relationship.`
+                }
+              />
             </p>
           </div>
         </motion.div>
       )}
 
       {visual.workedSubstitution && (
-        <div className="w-full max-w-2xl px-4 py-2 rounded-md bg-white border border-[#E2E8F0] flex items-center gap-2 text-[12px] font-mono-tabular text-[#0F172A]">
+        <div className="w-full max-w-3xl px-4 py-2.5 rounded-md bg-white border border-[#E2E8F0] flex items-center gap-2.5 text-[12.5px] text-[#0F172A]">
           <Sparkles className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />
-          <span>{visual.workedSubstitution}</span>
+          <div className="min-w-0 leading-relaxed">
+            <MathText text={visual.workedSubstitution} />
+          </div>
         </div>
       )}
     </div>
@@ -1178,15 +1182,17 @@ function CompareVideoScene({
                 <h4 className="text-[14px] font-bold text-[#0F172A]">{col.title}</h4>
                 {col.tag && (
                   <span
-                    className="text-[10.5px] font-mono-tabular font-semibold px-2 py-0.5 rounded shrink-0"
+                    className="text-[11px] font-semibold px-2 py-0.5 rounded shrink-0"
                     style={{ backgroundColor: palette.fill, color: palette.text }}
                   >
-                    {col.tag}
+                    <MathText text={col.tag} />
                   </span>
                 )}
               </div>
 
-              <p className="text-[12.5px] text-[#475569] leading-relaxed">{col.summary}</p>
+              <p className="text-[12.5px] text-[#475569] leading-relaxed">
+                <MathText text={col.summary} />
+              </p>
 
               {col.metrics && col.metrics.length > 0 && (
                 <div className="space-y-2 pt-1">
@@ -1224,7 +1230,9 @@ function CompareVideoScene({
                       className="w-3.5 h-3.5 shrink-0 mt-0.5"
                       style={{ color: palette.stroke }}
                     />
-                    <span>{b}</span>
+                    <span>
+                      <MathText text={b} />
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -1311,7 +1319,9 @@ function TimelineVideoScene({
                 )}
               </div>
               <h4 className="text-[13.5px] font-bold text-[#0F172A]">{st.title}</h4>
-              <p className="text-[12px] text-[#334155] leading-relaxed">{st.summary}</p>
+              <p className="text-[12px] text-[#334155] leading-relaxed">
+                <MathText text={st.summary} />
+              </p>
             </motion.div>
           );
         })}
@@ -1322,7 +1332,9 @@ function TimelineVideoScene({
           <span className="text-[10px] font-mono-tabular font-bold uppercase tracking-wider text-[#15803D] bg-[#F0FDF4] border border-[#BBF7D0] px-2 py-0.5 rounded shrink-0">
             Constant
           </span>
-          <span>{visual.conservedNote}</span>
+          <span>
+            <MathText text={visual.conservedNote} />
+          </span>
         </div>
       )}
     </div>
@@ -1388,7 +1400,7 @@ function LayeredVideoScene({
               )}
             </div>
             <p className="text-[12.5px] text-[#334155] leading-relaxed mt-1">
-              {isCurrent && layer.detail ? layer.detail : layer.summary}
+              <MathText text={isCurrent && layer.detail ? layer.detail : layer.summary} />
             </p>
           </motion.div>
         );
@@ -1440,9 +1452,9 @@ export function SceneVisualStage({
               initial={isMinimalMotion ? false : { opacity: 0, y: -4 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.2 }}
-              className="text-[11.5px] font-mono-tabular font-semibold text-[#1D4ED8] bg-[#EFF6FF] border border-[#DBEAFE] px-2.5 py-0.5 rounded shrink-0"
+              className="text-[11.5px] font-semibold text-[#1D4ED8] bg-[#EFF6FF] border border-[#DBEAFE] px-2.5 py-0.5 rounded shrink-0"
             >
-              {activeBeat.callout}
+              <MathText text={activeBeat.callout} />
             </motion.span>
           )}
         </div>
@@ -1523,11 +1535,11 @@ export function SceneVisualStage({
               className="flex items-baseline gap-2.5"
             >
               <span className="text-[13px] font-bold text-[#0F172A] shrink-0">
-                {activeBeat.headline}
+                <MathText text={activeBeat.headline} />
               </span>
               <span className="text-[#CBD5E1] shrink-0">—</span>
               <p className="text-[12.5px] text-[#334155] leading-snug select-text">
-                {activeBeat.explanation}
+                <MathText text={activeBeat.explanation} />
               </p>
             </motion.div>
           </AnimatePresence>

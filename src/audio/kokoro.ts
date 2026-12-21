@@ -1,7 +1,10 @@
 /**
  * Main-thread bridge to the dedicated Kokoro-82M Web Worker.
- * Keeps UI rendering 100% fluid (zero freezing) while caching every synthesized
- * sentence WAV blob URL in memory for instant replays.
+ * - Caches silence-trimmed Float32 PCM buffers directly in memory for instant,
+ *   zero-decode, gapless Web Audio scheduling.
+ * - Uses priority queuing + in-flight promotion so background prewarms NEVER
+ *   get killed on beat transitions — if a prewarmed beat is already running,
+ *   active playback seamlessly promotes & awaits it!
  */
 
 import { ensureKokoroProxy } from '../lib/tauri';
@@ -30,6 +33,13 @@ export interface KokoroLoadProgress {
   message: string;
 }
 
+export interface KokoroAudioChunk {
+  pcm?: Float32Array;
+  sampleRate?: number;
+  wavBuffer?: ArrayBuffer;
+  mimeType?: string;
+}
+
 type WorkerOutMessage =
   | {
       type: 'progress';
@@ -37,6 +47,7 @@ type WorkerOutMessage =
       percent: number;
       message: string;
     }
+  | { type: 'generated_pcm'; reqId: number; pcm: ArrayBuffer; sampleRate: number }
   | { type: 'generated'; reqId: number; buffer: ArrayBuffer; mimeType: string }
   | { type: 'cancelled'; reqId: number }
   | { type: 'error'; reqId: number; message: string };
@@ -49,18 +60,21 @@ const pendingRequests = new Map<
   number,
   {
     cacheKey: string;
-    resolve: (url: string) => void;
+    resolve: (chunk: KokoroAudioChunk) => void;
     reject: (err: Error) => void;
   }
 >();
 
-const audioBlobCache = new Map<string, string>();
-const inFlightByKey = new Map<string, Promise<string>>();
+const audioChunkCache = new Map<string, KokoroAudioChunk>();
+const inFlightByKey = new Map<
+  string,
+  { reqId: number; promise: Promise<KokoroAudioChunk> }
+>();
 
 let currentProgress: KokoroLoadProgress = {
   status: 'idle',
   percent: 0,
-  message: 'Built-in Kokoro-82M ready (runs in background worker — zero UI freeze)',
+  message: 'Built-in Kokoro-82M ready (runs in background worker)',
 };
 
 const listeners = new Set<(p: KokoroLoadProgress) => void>();
@@ -112,11 +126,20 @@ async function getWorker(): Promise<Worker> {
       pendingRequests.delete(msg.reqId);
       inFlightByKey.delete(pending.cacheKey);
 
-      if (msg.type === 'generated') {
-        const blob = new Blob([msg.buffer], { type: msg.mimeType || 'audio/wav' });
-        const url = URL.createObjectURL(blob);
-        audioBlobCache.set(pending.cacheKey, url);
-        pending.resolve(url);
+      if (msg.type === 'generated_pcm') {
+        const chunk: KokoroAudioChunk = {
+          pcm: new Float32Array(msg.pcm),
+          sampleRate: msg.sampleRate || 24000,
+        };
+        audioChunkCache.set(pending.cacheKey, chunk);
+        pending.resolve(chunk);
+      } else if (msg.type === 'generated') {
+        const chunk: KokoroAudioChunk = {
+          wavBuffer: msg.buffer,
+          mimeType: msg.mimeType || 'audio/wav',
+        };
+        audioChunkCache.set(pending.cacheKey, chunk);
+        pending.resolve(chunk);
       } else if (msg.type === 'cancelled') {
         pending.reject(new Error('KOKORO_CANCELLED'));
       } else if (msg.type === 'error') {
@@ -150,21 +173,31 @@ async function getWorker(): Promise<Worker> {
   return workerInitPromise;
 }
 
+/** Eagerly spins up the worker and loads Kokoro-82M into GPU/RAM ahead of time */
 export async function ensureKokoroReady(): Promise<void> {
   await getWorker();
 }
 
-export function cancelPendingKokoroJobs(): void {
+/** Cancels queued low-priority prewarms (e.g., when changing voice/speed or leaving a lesson) */
+export function cancelLowPriorityKokoroJobs(): void {
   if (worker) {
-    worker.postMessage({ type: 'cancel_pending' });
+    worker.postMessage({ type: 'cancel_low_priority' });
   }
 }
 
-export async function synthesizeKokoroAudioUrl(
+/** Hard-cancels all pending synthesis jobs (only for explicit voice/speed reset) */
+export function cancelPendingKokoroJobs(): void {
+  if (worker) {
+    worker.postMessage({ type: 'cancel_all' });
+  }
+}
+
+export async function synthesizeKokoroChunk(
   text: string,
   voiceId: string,
   speed: number,
-): Promise<string> {
+  priority: 'high' | 'low' = 'high',
+): Promise<KokoroAudioChunk> {
   const safeVoice = KOKORO_VOICES.some((v) => v.id === voiceId)
     ? voiceId
     : 'af_bella';
@@ -172,16 +205,21 @@ export async function synthesizeKokoroAudioUrl(
   const cleanText = text.trim();
   const cacheKey = `${safeVoice}|${clampedSpeed.toFixed(2)}|${cleanText}`;
 
-  const cached = audioBlobCache.get(cacheKey);
+  const cached = audioChunkCache.get(cacheKey);
   if (cached) return cached;
 
-  const existingPromise = inFlightByKey.get(cacheKey);
-  if (existingPromise) return existingPromise;
+  const existing = inFlightByKey.get(cacheKey);
+  if (existing) {
+    if (priority === 'high' && worker) {
+      worker.postMessage({ type: 'promote', reqId: existing.reqId });
+    }
+    return existing.promise;
+  }
 
+  const reqId = nextReqId++;
   const jobPromise = (async () => {
     const w = await getWorker();
-    return new Promise<string>((resolve, reject) => {
-      const reqId = nextReqId++;
+    return new Promise<KokoroAudioChunk>((resolve, reject) => {
       pendingRequests.set(reqId, { cacheKey, resolve, reject });
       w.postMessage({
         type: 'generate',
@@ -189,22 +227,23 @@ export async function synthesizeKokoroAudioUrl(
         text: cleanText,
         voiceId: safeVoice,
         speed: clampedSpeed,
+        priority,
       });
     });
   })();
 
-  inFlightByKey.set(cacheKey, jobPromise);
+  inFlightByKey.set(cacheKey, { reqId, promise: jobPromise });
   return jobPromise;
 }
 
-/** Fire-and-forget background pre-synthesis (e.g. next sentence or next slide) */
+/** Fire-and-forget low-priority background pre-synthesis (never blocks active speech!) */
 export function prewarmKokoroChunk(
   text: string,
   voiceId: string,
   speed: number,
 ): void {
   if (!text.trim()) return;
-  void synthesizeKokoroAudioUrl(text, voiceId, speed).catch(() => {
+  void synthesizeKokoroChunk(text, voiceId, speed, 'low').catch(() => {
     // Silent background prewarm
   });
 }

@@ -1,9 +1,12 @@
 import { synthesizeTtsAudio } from '../lib/tauri';
 import { AppSettings, parseAiProviderConfig } from '../types/domain';
 import {
+  cancelLowPriorityKokoroJobs,
   cancelPendingKokoroJobs,
+  ensureKokoroReady,
+  KokoroAudioChunk,
   prewarmKokoroChunk,
-  synthesizeKokoroAudioUrl,
+  synthesizeKokoroChunk,
 } from './kokoro';
 
 export type VoiceRole = 'narrator' | 'student' | 'mentor' | 'review';
@@ -39,7 +42,6 @@ export function buildWordTimingSpans(text: string): WordSpan[] {
     const start = match.index;
     const end = start + word.length;
     const alphaLen = word.replace(/[^a-zA-Z0-9]/g, '').length;
-    // Base speaking weight from word length + natural pause weights on punctuation
     let w = Math.max(2.2, alphaLen * 0.92 + 1.4);
     if (/[.!?]$/.test(word)) w += 5.5;
     else if (/[,;:]$/.test(word)) w += 2.8;
@@ -71,7 +73,13 @@ export function resolveCharIndexForProgress(text: string, progress: number): num
   return spans[spans.length - 1].start;
 }
 
-let activeAudioEl: HTMLAudioElement | null = null;
+// ============================================================================
+// SHARED GAPLESS WEB AUDIO CONTEXT (Sample-Accurate Scheduling + Zero Gaps)
+// ============================================================================
+
+let sharedAudioCtx: AudioContext | null = null;
+let activeBufferSources = new Set<AudioBufferSourceNode>();
+let activeFallbackAudioEl: HTMLAudioElement | null = null;
 let progressRafId: number | null = null;
 let playbackToken = 0;
 let playbackState: VoicePlaybackState = {
@@ -82,6 +90,30 @@ let playbackState: VoicePlaybackState = {
 };
 
 const playbackListeners = new Set<(s: VoicePlaybackState) => void>();
+
+function getOrCreateAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  if (sharedAudioCtx && sharedAudioCtx.state !== 'closed') {
+    return sharedAudioCtx;
+  }
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return null;
+  sharedAudioCtx = new AudioCtx();
+  return sharedAudioCtx;
+}
+
+// Unlock AudioContext automatically on the user's very first interaction anywhere in the app
+if (typeof window !== 'undefined') {
+  const unlockOnce = () => {
+    if (sharedAudioCtx && sharedAudioCtx.state === 'suspended' && playbackState.status !== 'paused') {
+      void sharedAudioCtx.resume().catch(() => {});
+    }
+  };
+  window.addEventListener('pointerdown', unlockOnce, { passive: true });
+  window.addEventListener('keydown', unlockOnce, { passive: true });
+}
 
 function stopProgressLoop(): void {
   if (progressRafId !== null && typeof window !== 'undefined') {
@@ -109,10 +141,28 @@ export function subscribeVoicePlayback(
   };
 }
 
+export function warmUpNarrationEngine(
+  settings: Pick<AppSettings, 'ttsProvider'>,
+): void {
+  if (settings.ttsProvider === 'builtin_kokoro') {
+    void ensureKokoroReady().catch(() => {});
+  }
+}
+
+export function resetKokoroSynthesisQueue(hard = false): void {
+  if (hard) {
+    cancelPendingKokoroJobs();
+  } else {
+    cancelLowPriorityKokoroJobs();
+  }
+}
+
 export function pauseSpeaking(): void {
   if (playbackState.status !== 'playing') return;
-  if (activeAudioEl && !activeAudioEl.paused) {
-    activeAudioEl.pause();
+  if (sharedAudioCtx && sharedAudioCtx.state === 'running' && activeBufferSources.size > 0) {
+    void sharedAudioCtx.suspend().catch(() => {});
+  } else if (activeFallbackAudioEl && !activeFallbackAudioEl.paused) {
+    activeFallbackAudioEl.pause();
   } else if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     window.speechSynthesis.pause();
   }
@@ -121,27 +171,51 @@ export function pauseSpeaking(): void {
 
 export function resumeSpeaking(): void {
   if (playbackState.status !== 'paused') return;
-  if (activeAudioEl && activeAudioEl.paused) {
-    void activeAudioEl.play().catch(() => {});
+  if (sharedAudioCtx && sharedAudioCtx.state === 'suspended' && activeBufferSources.size > 0) {
+    void sharedAudioCtx.resume().catch(() => {});
+  } else if (activeFallbackAudioEl && activeFallbackAudioEl.paused) {
+    void activeFallbackAudioEl.play().catch(() => {});
   } else if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     window.speechSynthesis.resume();
   }
   emitPlayback({ ...playbackState, status: 'playing' });
 }
 
+/**
+ * Stops active audio playback immediately WITHOUT cancelling background
+ * prewarmed synthesis jobs — so advancing to the next beat uses cached/in-flight
+ * audio with zero wasted compute or pauses!
+ */
 export function stopSpeaking(): void {
   playbackToken += 1;
   stopProgressLoop();
-  cancelPendingKokoroJobs();
+
+  // Stop all scheduled Web Audio sources cleanly
+  for (const src of activeBufferSources) {
+    src.onended = null;
+    try {
+      src.stop();
+      src.disconnect();
+    } catch {
+      // Already stopped
+    }
+  }
+  activeBufferSources.clear();
+
+  // If context was suspended by pauseSpeaking(), resume it so next play starts cleanly
+  if (sharedAudioCtx && sharedAudioCtx.state === 'suspended') {
+    void sharedAudioCtx.resume().catch(() => {});
+  }
+
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     window.speechSynthesis.cancel();
   }
-  if (activeAudioEl) {
-    activeAudioEl.onended = null;
-    activeAudioEl.onerror = null;
-    activeAudioEl.pause();
-    activeAudioEl.currentTime = 0;
-    activeAudioEl = null;
+  if (activeFallbackAudioEl) {
+    activeFallbackAudioEl.onended = null;
+    activeFallbackAudioEl.onerror = null;
+    activeFallbackAudioEl.pause();
+    activeFallbackAudioEl.currentTime = 0;
+    activeFallbackAudioEl = null;
   }
   if (playbackState.status !== 'idle' || playbackState.activeSourceId !== null) {
     emitPlayback({ activeSourceId: null, status: 'idle', progress: 0, activeCharIndex: -1 });
@@ -170,13 +244,20 @@ export function resolveVoiceIdForRole(
 }
 
 /**
- * Splits long narration into natural sentence chunks (<= 210 chars each) so:
- * 1) Kokoro-82M NEVER hits its 510-phoneme token truncation ceiling (no mid-sentence cutoffs!)
- * 2) Sentence 1 starts playing in ~1s while sentences 2..N synthesize in parallel in the Web Worker!
+ * Packs adjacent short sentences into cohesive speakable chunks (up to 260 chars each)
+ * so:
+ * 1) Most 1–3 sentence beats synthesize as ONE continuous utterance with natural prosody
+ *    and ZERO artificial pause between sentences!
+ * 2) Long passages still split safely below Kokoro-82M's 510-phoneme ceiling.
  */
 export function splitIntoSpeakableChunks(raw: string): string[] {
   const normalized = raw.replace(/\s+/g, ' ').trim();
   if (!normalized) return [];
+
+  const MAX_LEN = 260;
+  if (normalized.length <= MAX_LEN) {
+    return [normalized];
+  }
 
   const sentences = normalized
     .split(/(?<=[.!?])\s+/)
@@ -184,14 +265,28 @@ export function splitIntoSpeakableChunks(raw: string): string[] {
     .filter(Boolean);
 
   const chunks: string[] = [];
-  const MAX_LEN = 210;
+  let packed = '';
+
+  const flushPacked = () => {
+    if (packed.trim()) {
+      chunks.push(packed.trim());
+      packed = '';
+    }
+  };
 
   for (const sentence of sentences) {
     if (sentence.length <= MAX_LEN) {
-      chunks.push(sentence);
+      if (packed && packed.length + 1 + sentence.length <= MAX_LEN) {
+        packed = `${packed} ${sentence}`;
+      } else {
+        flushPacked();
+        packed = sentence;
+      }
       continue;
     }
-    // Safely split extra-long sentences on clause punctuation or word boundaries
+
+    // Extra-long single sentence: flush current pack, then split on clause boundaries
+    flushPacked();
     const clauses = sentence.split(/(?<=[,;:\u2014-])\s+/).filter(Boolean);
     let current = '';
     for (const clause of clauses) {
@@ -211,10 +306,49 @@ export function splitIntoSpeakableChunks(raw: string): string[] {
     if (current.trim()) chunks.push(current.trim());
   }
 
+  flushPacked();
   return chunks;
 }
 
-function playAudioUrlOnce(
+interface TimedChunk {
+  text: string;
+  startChar: number;
+  endChar: number;
+}
+
+function splitIntoTimedChunks(raw: string): TimedChunk[] {
+  const chunks = splitIntoSpeakableChunks(raw);
+  const timed: TimedChunk[] = [];
+  let cursor = 0;
+  for (const chunk of chunks) {
+    const found = raw.indexOf(chunk, cursor);
+    const startChar = found >= 0 ? found : cursor;
+    const endChar = startChar + chunk.length;
+    timed.push({ text: chunk, startChar, endChar });
+    cursor = Math.min(raw.length, endChar);
+  }
+  return timed;
+}
+
+async function decodeKokoroChunkToAudioBuffer(
+  ctx: AudioContext,
+  chunk: KokoroAudioChunk,
+): Promise<AudioBuffer> {
+  if (chunk.pcm && chunk.pcm.length > 0) {
+    const sr = chunk.sampleRate || 24000;
+    const buf = ctx.createBuffer(1, chunk.pcm.length, sr);
+    buf.getChannelData(0).set(chunk.pcm);
+    return buf;
+  }
+  if (chunk.wavBuffer) {
+    // Clone buffer because decodeAudioData detaches the passed ArrayBuffer
+    const copy = chunk.wavBuffer.slice(0);
+    return ctx.decodeAudioData(copy);
+  }
+  throw new Error('Empty Kokoro audio chunk');
+}
+
+function playAudioUrlFallback(
   url: string,
   myToken: number,
   onChunkProgress?: (frac: number) => void,
@@ -225,10 +359,10 @@ function playAudioUrlOnce(
       return;
     }
     const audio = new Audio(url);
-    activeAudioEl = audio;
+    activeFallbackAudioEl = audio;
 
     const tick = () => {
-      if (myToken !== playbackToken || activeAudioEl !== audio) {
+      if (myToken !== playbackToken || activeFallbackAudioEl !== audio) {
         stopProgressLoop();
         return;
       }
@@ -242,8 +376,8 @@ function playAudioUrlOnce(
 
     const finish = (ok: boolean) => {
       stopProgressLoop();
-      if (activeAudioEl === audio) {
-        activeAudioEl = null;
+      if (activeFallbackAudioEl === audio) {
+        activeFallbackAudioEl = null;
       }
       audio.onended = null;
       audio.onerror = null;
@@ -280,27 +414,34 @@ export function prewarmSlideNarration(
     { ttsVoiceId: settings.ttsVoiceId, aiConfigJson: settings.aiConfigJson ?? '{}' },
     role,
   );
-  prewarmKokoroChunk(chunks[0], voiceId, settings.ttsSpeed || 1.0);
-}
-
-interface TimedChunk {
-  text: string;
-  startChar: number;
-  endChar: number;
-}
-
-function splitIntoTimedChunks(raw: string): TimedChunk[] {
-  const chunks = splitIntoSpeakableChunks(raw);
-  const timed: TimedChunk[] = [];
-  let cursor = 0;
   for (const chunk of chunks) {
-    const found = raw.indexOf(chunk, cursor);
-    const startChar = found >= 0 ? found : cursor;
-    const endChar = startChar + chunk.length;
-    timed.push({ text: chunk, startChar, endChar });
-    cursor = Math.min(raw.length, endChar);
+    prewarmKokoroChunk(chunk, voiceId, settings.ttsSpeed || 1.0);
   }
-  return timed;
+}
+
+/**
+ * Eagerly pre-synthesizes a list of upcoming narration texts in low-priority
+ * background order so every beat plays instantaneously with 0ms wait.
+ */
+export function prewarmNarrationBatch(
+  texts: string[],
+  settings: Pick<AppSettings, 'ttsProvider' | 'ttsVoiceId' | 'ttsSpeed'> & {
+    aiConfigJson?: string;
+  },
+  role: VoiceRole = 'narrator',
+): void {
+  if (settings.ttsProvider !== 'builtin_kokoro') return;
+  const voiceId = resolveVoiceIdForRole(
+    { ttsVoiceId: settings.ttsVoiceId, aiConfigJson: settings.aiConfigJson ?? '{}' },
+    role,
+  );
+  const speed = settings.ttsSpeed || 1.0;
+  for (const text of texts) {
+    const chunks = splitIntoSpeakableChunks(text);
+    for (const chunk of chunks) {
+      prewarmKokoroChunk(chunk, voiceId, speed);
+    }
+  }
 }
 
 export async function speakNarration(
@@ -308,7 +449,7 @@ export async function speakNarration(
   settings: Pick<AppSettings, 'ttsProvider' | 'ttsVoiceId' | 'ttsSpeed'> & {
     aiConfigJson?: string;
   },
-  onEnd?: () => void,
+  onEnd?: (completed?: boolean) => void,
   options?: { role?: VoiceRole; voiceIdOverride?: string; sourceId?: string },
 ): Promise<void> {
   stopSpeaking();
@@ -317,7 +458,7 @@ export async function speakNarration(
   const sourceId = options?.sourceId ?? '__global__';
 
   if (!clean) {
-    onEnd?.();
+    onEnd?.(true);
     return;
   }
 
@@ -333,55 +474,128 @@ export async function speakNarration(
 
   emitPlayback({ activeSourceId: sourceId, status: 'loading', progress: 0, activeCharIndex: 0 });
 
-  // 1) Built-in Zero-Setup Kokoro-82M Neural TTS (Web Worker + Sentence Pipelining!)
+  // 1) Built-in Kokoro-82M Neural TTS — Gapless Web Audio API Scheduling!
   if (settings.ttsProvider === 'builtin_kokoro') {
     try {
+      const ctx = getOrCreateAudioContext();
+      if (!ctx) throw new Error('Web Audio API unavailable');
+      if (ctx.state === 'suspended') {
+        await ctx.resume().catch(() => {});
+      }
+
       const timedChunks = splitIntoTimedChunks(clean);
       const speed = settings.ttsSpeed || 1.0;
       const totalChars = Math.max(1, timedChunks.reduce((acc, c) => acc + c.text.length, 0));
+
+      // Kick off high-priority synthesis for ALL chunks of this beat in order so chunk 1
+      // finishes while chunk 0 is still speaking!
+      const chunkPromises = timedChunks.map((c) =>
+        synthesizeKokoroChunk(c.text, resolvedVoiceId, speed, 'high'),
+      );
+
+      interface ScheduledSegment {
+        chunk: TimedChunk;
+        startTime: number;
+        endTime: number;
+        baseChars: number;
+      }
+
+      const scheduledSegments: ScheduledSegment[] = [];
+      let nextScheduleTime = 0;
       let consumedChars = 0;
+      let lastSourceEndedPromise: Promise<void> = Promise.resolve();
 
-      for (let i = 0; i < timedChunks.length; i += 1) {
-        if (myToken !== playbackToken) return;
-
-        const chunk = timedChunks[i];
-        // Kick off synthesis for the NEXT sentence while we wait/play the current sentence!
-        const currentPromise = synthesizeKokoroAudioUrl(chunk.text, resolvedVoiceId, speed);
-        if (i + 1 < timedChunks.length) {
-          prewarmKokoroChunk(timedChunks[i + 1].text, resolvedVoiceId, speed);
-        }
-
-        const audioUrl = await currentPromise;
-        if (myToken !== playbackToken) return;
-
-        const baseChars = consumedChars;
-        const chunkLen = chunk.text.length;
-        emitPlayback({
-          activeSourceId: sourceId,
-          status: 'playing',
-          progress: baseChars / totalChars,
-          activeCharIndex: chunk.startChar,
-        });
-
-        const ok = await playAudioUrlOnce(audioUrl, myToken, (frac) => {
-          if (myToken !== playbackToken) return;
-          const overall = Math.max(
-            0,
-            Math.min(1, (baseChars + chunkLen * frac) / totalChars),
-          );
-          const localChar = resolveCharIndexForProgress(chunk.text, frac);
-          if (playbackState.status === 'playing') {
+      // Start 60fps word-highlighting RAF tracker synced directly to hardware AudioContext clock!
+      const startClockTracker = () => {
+        stopProgressLoop();
+        const tick = () => {
+          if (myToken !== playbackToken) {
+            stopProgressLoop();
+            return;
+          }
+          if (playbackState.status === 'playing' && scheduledSegments.length > 0) {
+            const now = ctx.currentTime;
+            // Find active scheduled segment
+            let seg = scheduledSegments[scheduledSegments.length - 1];
+            for (let i = 0; i < scheduledSegments.length; i += 1) {
+              if (now <= scheduledSegments[i].endTime) {
+                seg = scheduledSegments[i];
+                break;
+              }
+            }
+            const segDur = Math.max(0.05, seg.endTime - seg.startTime);
+            const segFrac = Math.max(0, Math.min(1, (now - seg.startTime) / segDur));
+            const overall = Math.max(
+              0,
+              Math.min(1, (seg.baseChars + seg.chunk.text.length * segFrac) / totalChars),
+            );
+            const localChar = resolveCharIndexForProgress(seg.chunk.text, segFrac);
             emitPlayback({
               activeSourceId: sourceId,
               status: 'playing',
               progress: overall,
-              activeCharIndex: chunk.startChar + localChar,
+              activeCharIndex: seg.chunk.startChar + localChar,
             });
           }
+          progressRafId = window.requestAnimationFrame(tick);
+        };
+        progressRafId = window.requestAnimationFrame(tick);
+      };
+
+      for (let i = 0; i < timedChunks.length; i += 1) {
+        const chunkData = await chunkPromises[i];
+        if (myToken !== playbackToken) return;
+
+        const audioBuffer = await decodeKokoroChunkToAudioBuffer(ctx, chunkData);
+        if (myToken !== playbackToken) return;
+
+        if (ctx.state === 'suspended' && playbackState.status !== 'paused') {
+          await ctx.resume().catch(() => {});
+        }
+
+        const now = ctx.currentTime;
+        const startAt = i === 0 ? now + 0.01 : Math.max(now + 0.005, nextScheduleTime);
+        const endAt = startAt + audioBuffer.duration;
+        nextScheduleTime = endAt;
+
+        const source = ctx.createBufferSource();
+        source.buffer = audioBuffer;
+        source.connect(ctx.destination);
+        activeBufferSources.add(source);
+
+        const seg: ScheduledSegment = {
+          chunk: timedChunks[i],
+          startTime: startAt,
+          endTime: endAt,
+          baseChars: consumedChars,
+        };
+        scheduledSegments.push(seg);
+        consumedChars += timedChunks[i].text.length;
+
+        const endedP = new Promise<void>((resolve) => {
+          source.onended = () => {
+            activeBufferSources.delete(source);
+            resolve();
+          };
         });
-        if (!ok || myToken !== playbackToken) break;
-        consumedChars += chunkLen;
+        lastSourceEndedPromise = endedP;
+
+        source.start(startAt);
+
+        if (i === 0) {
+          emitPlayback({
+            activeSourceId: sourceId,
+            status: 'playing',
+            progress: 0,
+            activeCharIndex: timedChunks[0].startChar,
+          });
+          startClockTracker();
+        }
       }
+
+      // Wait cleanly for the final scheduled AudioBufferSourceNode to finish playing
+      await lastSourceEndedPromise;
+      stopProgressLoop();
 
       if (myToken === playbackToken) {
         emitPlayback({
@@ -390,17 +604,18 @@ export async function speakNarration(
           progress: 1,
           activeCharIndex: clean.length,
         });
-        onEnd?.();
+        onEnd?.(true);
       }
       return;
     } catch (err) {
+      stopProgressLoop();
       if (myToken === playbackToken) {
         const msg = err instanceof Error ? err.message : String(err);
         if (msg !== 'KOKORO_CANCELLED') {
           console.warn('Kokoro-82M unavailable in current runtime; falling back cleanly:', msg);
         }
         emitPlayback({ activeSourceId: null, status: 'idle', progress: 0, activeCharIndex: -1 });
-        onEnd?.();
+        onEnd?.(false);
       }
       return;
     }
@@ -418,7 +633,7 @@ export async function speakNarration(
       if (myToken !== playbackToken) return;
       if (!result.useWebSpeech && result.audioBase64) {
         emitPlayback({ activeSourceId: sourceId, status: 'playing', progress: 0, activeCharIndex: 0 });
-        await playAudioUrlOnce(
+        const ok = await playAudioUrlFallback(
           `data:${result.mimeType};base64,${result.audioBase64}`,
           myToken,
           (frac) => {
@@ -436,10 +651,10 @@ export async function speakNarration(
           emitPlayback({
             activeSourceId: null,
             status: 'idle',
-            progress: 1,
-            activeCharIndex: clean.length,
+            progress: ok ? 1 : 0,
+            activeCharIndex: ok ? clean.length : -1,
           });
-          onEnd?.();
+          onEnd?.(ok);
         }
         return;
       }
@@ -451,7 +666,7 @@ export async function speakNarration(
   // 3) Zero-setup OS Web Speech API fallback
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
     emitPlayback({ activeSourceId: null, status: 'idle', progress: 0, activeCharIndex: -1 });
-    onEnd?.();
+    onEnd?.(false);
     return;
   }
 
@@ -484,13 +699,13 @@ export async function speakNarration(
         progress: 1,
         activeCharIndex: clean.length,
       });
-      onEnd?.();
+      onEnd?.(true);
     }
   };
   utterance.onerror = () => {
     if (myToken === playbackToken) {
       emitPlayback({ activeSourceId: null, status: 'idle', progress: 0, activeCharIndex: -1 });
-      onEnd?.();
+      onEnd?.(false);
     }
   };
   window.speechSynthesis.speak(utterance);
@@ -511,11 +726,16 @@ export async function toggleSpeakNarration(
     stopSpeaking();
     return;
   }
-  await speakNarration(text, settings, options?.onEnd, {
-    role: options?.role,
-    voiceIdOverride: options?.voiceIdOverride,
-    sourceId,
-  });
+  await speakNarration(
+    text,
+    settings,
+    () => options?.onEnd?.(),
+    {
+      role: options?.role,
+      voiceIdOverride: options?.voiceIdOverride,
+      sourceId,
+    },
+  );
 }
 
 // ============================================================================

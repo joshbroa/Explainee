@@ -481,6 +481,7 @@ export function LessonRunnerView({
       : 'Finish Lesson';
     return (
       <LessonLearningView
+        key={activeConcept.id}
         concept={activeConcept}
         conceptIndex={activeStep.conceptIndex}
         settings={settings}

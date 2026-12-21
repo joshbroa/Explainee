@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Clock } from 'lucide-react';
 import { MotionConfig } from 'motion/react';
 import { sfx } from './audio/sfx';
-import { stopSpeaking } from './audio/voice';
+import { stopSpeaking, warmUpNarrationEngine } from './audio/voice';
 import { AppShell } from './components/shell/AppShell';
 import { KeyboardShortcutsModal } from './components/shell/KeyboardShortcutsModal';
 import {
@@ -70,6 +70,16 @@ export default function App() {
   useEffect(() => {
     void refreshBootstrap();
   }, [refreshBootstrap]);
+
+  // Eagerly warm Kokoro-82M neural engine in the background shortly after app startup
+  // so narration plays instantaneously the moment a learner opens a lesson.
+  useEffect(() => {
+    if (!bootstrap || bootstrap.settings.ttsProvider !== 'builtin_kokoro') return;
+    const timer = window.setTimeout(() => {
+      warmUpNarrationEngine(bootstrap.settings);
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [bootstrap?.settings.ttsProvider]);
 
   const handleUpdatePreferences = async (input: UpdatePreferencesInput) => {
     const updated = await updateUserPreferences(input);

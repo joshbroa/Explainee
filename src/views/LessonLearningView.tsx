@@ -27,7 +27,8 @@ import { sfx } from '../audio/sfx';
 import {
   buildWordTimingSpans,
   pauseSpeaking,
-  prewarmSlideNarration,
+  prewarmNarrationBatch,
+  resetKokoroSynthesisQueue,
   resolveCharIndexForProgress,
   resumeSpeaking,
   speakNarration,
@@ -35,6 +36,7 @@ import {
   subscribeVoicePlayback,
   VoicePlaybackState,
 } from '../audio/voice';
+import { MathText } from '../components/common/MathText';
 import { SceneCheckpointCard } from '../components/learning/SceneCheckpointOverlay';
 import { SceneVisualStage } from '../components/learning/SceneVisualStage';
 import { getInitialParamValues, normalizeSlideDeck } from '../lib/slideDeck';
@@ -183,7 +185,6 @@ export function LessonLearningView({
   } | null>(null);
 
   const activeTranscriptRef = useRef<HTMLButtonElement | null>(null);
-  const beatPlayStartedAtRef = useRef<number>(0);
   const beatRunIdRef = useRef<number>(0);
 
   const safeSceneIdx = Math.min(sceneIdx, Math.max(0, scenes.length - 1));
@@ -200,24 +201,6 @@ export function LessonLearningView({
 
   const isMinimalMotion = settings.animationIntensity === 'minimal';
 
-  // Reset player cleanly when concept changes
-  useEffect(() => {
-    stopSpeaking();
-    setSceneIdx(0);
-    setBeatIdx(0);
-    setIsPlaying(true);
-    setShowStageCheckpoint(false);
-    setCompletedScenes({});
-    setCheckpointAnswers({});
-    setSelectedRefIdx(0);
-    setVaultPreview(null);
-    setVisualProgress(0);
-    setFallbackSilentBeat(false);
-    setRailTab('transcript');
-    userTouchedParamsRef.current = false;
-    setParams(getInitialParamValues(scenes[0].visual));
-  }, [concept.id, scenes]);
-
   // Subscribe to Kokoro load progress & live audio word-sync state
   useEffect(() => {
     const unsubKokoro = subscribeKokoroProgress(setKokoroProgress);
@@ -226,6 +209,7 @@ export function LessonLearningView({
       unsubKokoro();
       unsubVoice();
       stopSpeaking();
+      resetKokoroSynthesisQueue(false);
       if (paramAnimRafRef.current !== null) {
         window.cancelAnimationFrame(paramAnimRafRef.current);
       }
@@ -359,34 +343,51 @@ export function LessonLearningView({
     scenes.length,
   ]);
 
-  // Prewarm next beat narration in Kokoro Web Worker
+  // Eagerly pre-buffer ALL upcoming beats in the current scene (+ next scene's Beat 1)
+  // in low-priority background order so beat transitions are 100% instant & gapless!
   useEffect(() => {
-    if (!voiceEnabled) return;
-    const nextBeat =
-      activeScene.beats[safeBeatIdx + 1] ?? scenes[safeSceneIdx + 1]?.beats[0];
-    if (nextBeat?.narration) {
-      prewarmSlideNarration(nextBeat.narration, settings, 'narrator');
+    if (!voiceEnabled || settings.ttsProvider !== 'builtin_kokoro') return;
+    const upcoming: string[] = [];
+    for (let i = safeBeatIdx + 1; i < activeScene.beats.length; i += 1) {
+      const t = activeScene.beats[i].narration || activeScene.beats[i].explanation;
+      if (t) upcoming.push(t);
     }
-  }, [activeScene, safeBeatIdx, safeSceneIdx, scenes, voiceEnabled, settings]);
+    const nextSceneFirst = scenes[safeSceneIdx + 1]?.beats[0];
+    if (nextSceneFirst) {
+      const t = nextSceneFirst.narration || nextSceneFirst.explanation;
+      if (t) upcoming.push(t);
+    }
+    if (upcoming.length > 0) {
+      prewarmNarrationBatch(upcoming, settings, 'narrator');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    activeScene.id,
+    safeBeatIdx,
+    safeSceneIdx,
+    voiceEnabled,
+    settings.ttsProvider,
+    settings.ttsVoiceId,
+    settings.ttsSpeed,
+  ]);
 
-  // Synchronized Voice Narration Engine
+  // Synchronized Voice Narration Engine (Gapless Web Audio + Exact Completion Signal)
   useEffect(() => {
     if (!isPlaying || !voiceEnabled || fallbackSilentBeat || showStageCheckpoint) {
       return;
     }
 
     const runId = ++beatRunIdRef.current;
-    beatPlayStartedAtRef.current = performance.now();
     setVisualProgress(0);
 
     const script = activeBeat.narration || activeBeat.explanation;
     void speakNarration(
       script,
       settings,
-      () => {
+      (completed) => {
         if (beatRunIdRef.current !== runId) return;
-        const elapsed = performance.now() - beatPlayStartedAtRef.current;
-        if (elapsed < 350 && script.length > 18) {
+        if (completed === false) {
+          // Genuine runtime TTS unavailability — fall back smoothly to silent visual clock
           setFallbackSilentBeat(true);
           return;
         }
@@ -629,12 +630,16 @@ export function LessonLearningView({
     const idx = SPEED_OPTIONS.findIndex((s) => Math.abs(s - settings.ttsSpeed) < 0.05);
     const nextSpeed = SPEED_OPTIONS[(idx + 1) % SPEED_OPTIONS.length];
     sfx.play('ui_click');
+    resetKokoroSynthesisQueue(false);
+    setFallbackSilentBeat(false);
     const updated = await updateAiVoiceSettings({ ttsSpeed: nextSpeed });
     onBootstrapChange(updated);
   };
 
   const handleVoiceChange = async (voiceId: string) => {
     sfx.play('ui_click');
+    resetKokoroSynthesisQueue(false);
+    setFallbackSilentBeat(false);
     const updated = await updateAiVoiceSettings({ ttsVoiceId: voiceId });
     onBootstrapChange(updated);
   };
@@ -1177,7 +1182,7 @@ export function LessonLearningView({
                               <span>Key Takeaway</span>
                             </div>
                             <p className="text-[12px] text-[#0F172A] leading-relaxed select-text">
-                              {sc.keyTakeaway}
+                              <MathText text={sc.keyTakeaway} />
                             </p>
                           </div>
                         )}
@@ -1189,7 +1194,7 @@ export function LessonLearningView({
                               <span>Watch Out</span>
                             </div>
                             <p className="text-[12px] text-[#78350F] leading-relaxed select-text">
-                              {sc.deepDive.pitfall}
+                              <MathText text={sc.deepDive.pitfall} />
                             </p>
                           </div>
                         )}

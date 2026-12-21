@@ -1,6 +1,7 @@
 import { ArrowRight, CheckCircle2, HelpCircle, RotateCcw, XCircle } from 'lucide-react';
 import { motion } from 'motion/react';
 import { sfx } from '../../audio/sfx';
+import { MathText } from '../common/MathText';
 import { NORDIC } from '../../theme/nordic';
 import { SceneCheckpoint } from '../../types/domain';
 
@@ -48,7 +49,7 @@ export function SceneCheckpointCard({
               compact ? 'text-[13px]' : 'text-[15px]'
             } font-semibold text-[#0F172A] leading-snug select-text`}
           >
-            {checkpoint.prompt}
+            <MathText text={checkpoint.prompt} />
           </h4>
         </div>
         {answered && !isCorrect && (
@@ -104,7 +105,9 @@ export function SceneCheckpointCard({
                 <span className="font-mono-tabular text-[11px] font-bold opacity-75 shrink-0 mt-0.5">
                   {String.fromCharCode(65 + idx)}
                 </span>
-                <span className="select-text">{opt}</span>
+                <span className="select-text">
+                  <MathText text={opt} />
+                </span>
               </span>
               {answered && correctOpt && (
                 <CheckCircle2 className="w-4 h-4 text-[#16A34A] shrink-0" />
@@ -128,7 +131,7 @@ export function SceneCheckpointCard({
           <span className="font-semibold mr-1.5">
             {isCorrect ? 'Spot on:' : 'Look closely:'}
           </span>
-          {checkpoint.explanation}
+          <MathText text={checkpoint.explanation} />
         </div>
       )}
 
