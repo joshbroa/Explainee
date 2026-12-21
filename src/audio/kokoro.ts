@@ -1,13 +1,12 @@
 /**
- * Main-thread bridge to the dedicated Kokoro-82M Web Worker.
- * - Caches silence-trimmed Float32 PCM buffers directly in memory for instant,
- *   zero-decode, gapless Web Audio scheduling.
- * - Uses priority queuing + in-flight promotion so background prewarms NEVER
- *   get killed on beat transitions — if a prewarmed beat is already running,
- *   active playback seamlessly promotes & awaits it!
+ * Native Rust Kokoro-82M TTS bridge (multi-threaded ONNX Runtime + pure-Rust G2P
+ * running inside src-tauri/src/native_tts.rs with permanent disk WAV caching).
+ *
+ * Eliminates all WebView2 WASM/WebGPU fragility while caching decoded WAV buffers
+ * in memory for 0ms instant replays and gapless beat-to-beat pre-buffering.
  */
 
-import { ensureKokoroProxy } from '../lib/tauri';
+import { isTauriRuntime, synthesizeTtsAudio, warmUpNativeTts } from '../lib/tauri';
 
 export interface KokoroVoiceOption {
   id: string;
@@ -40,41 +39,16 @@ export interface KokoroAudioChunk {
   mimeType?: string;
 }
 
-type WorkerOutMessage =
-  | {
-      type: 'progress';
-      status: KokoroLoadProgress['status'];
-      percent: number;
-      message: string;
-    }
-  | { type: 'generated_pcm'; reqId: number; pcm: ArrayBuffer; sampleRate: number }
-  | { type: 'generated'; reqId: number; buffer: ArrayBuffer; mimeType: string }
-  | { type: 'cancelled'; reqId: number }
-  | { type: 'error'; reqId: number; message: string };
-
-let worker: Worker | null = null;
-let workerInitPromise: Promise<Worker> | null = null;
-let nextReqId = 1;
-
-const pendingRequests = new Map<
-  number,
-  {
-    cacheKey: string;
-    resolve: (chunk: KokoroAudioChunk) => void;
-    reject: (err: Error) => void;
-  }
->();
-
 const audioChunkCache = new Map<string, KokoroAudioChunk>();
-const inFlightByKey = new Map<
-  string,
-  { reqId: number; promise: Promise<KokoroAudioChunk> }
->();
+const inFlightByKey = new Map<string, Promise<KokoroAudioChunk>>();
+
+let warmUpPromise: Promise<void> | null = null;
+let nativeReady = false;
 
 let currentProgress: KokoroLoadProgress = {
   status: 'idle',
   percent: 0,
-  message: 'Built-in Kokoro-82M ready (runs in background worker)',
+  message: 'Native Rust Kokoro-82M neural engine (multi-threaded ONNX Runtime)',
 };
 
 const listeners = new Set<(p: KokoroLoadProgress) => void>();
@@ -98,98 +72,59 @@ export function subscribeKokoroProgress(
   };
 }
 
-async function getWorker(): Promise<Worker> {
-  if (worker) return worker;
-  if (workerInitPromise) return workerInitPromise;
+function base64ToArrayBuffer(b64: string): ArrayBuffer {
+  const binary = window.atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
 
-  workerInitPromise = (async () => {
-    const proxyBase = await ensureKokoroProxy();
-    const w = new Worker(new URL('./kokoro.worker.ts', import.meta.url), {
-      type: 'module',
+/** Eagerly downloads (once) and loads the Native Rust Kokoro-82M ONNX model into RAM */
+export async function ensureKokoroReady(): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  if (nativeReady) return;
+  if (warmUpPromise) return warmUpPromise;
+
+  warmUpPromise = (async () => {
+    emitProgress({
+      status: 'loading',
+      percent: 25,
+      message: 'Initializing native Rust Kokoro-82M ONNX engine...',
     });
-
-    w.onmessage = (event: MessageEvent<WorkerOutMessage>) => {
-      const msg = event.data;
-      if (!msg) return;
-
-      if (msg.type === 'progress') {
-        emitProgress({
-          status: msg.status,
-          percent: msg.percent,
-          message: msg.message,
-        });
-        return;
-      }
-
-      const pending = pendingRequests.get(msg.reqId);
-      if (!pending) return;
-      pendingRequests.delete(msg.reqId);
-      inFlightByKey.delete(pending.cacheKey);
-
-      if (msg.type === 'generated_pcm') {
-        const chunk: KokoroAudioChunk = {
-          pcm: new Float32Array(msg.pcm),
-          sampleRate: msg.sampleRate || 24000,
-        };
-        audioChunkCache.set(pending.cacheKey, chunk);
-        pending.resolve(chunk);
-      } else if (msg.type === 'generated') {
-        const chunk: KokoroAudioChunk = {
-          wavBuffer: msg.buffer,
-          mimeType: msg.mimeType || 'audio/wav',
-        };
-        audioChunkCache.set(pending.cacheKey, chunk);
-        pending.resolve(chunk);
-      } else if (msg.type === 'cancelled') {
-        pending.reject(new Error('KOKORO_CANCELLED'));
-      } else if (msg.type === 'error') {
-        emitProgress({
-          status: 'error',
-          percent: 0,
-          message: `Kokoro-82M error: ${msg.message}`,
-        });
-        pending.reject(new Error(msg.message));
-      }
-    };
-
-    w.onerror = (ev) => {
-      const message = ev.message || 'Kokoro worker crashed';
-      emitProgress({ status: 'error', percent: 0, message });
-      pendingRequests.forEach((p) => {
-        inFlightByKey.delete(p.cacheKey);
-        p.reject(new Error(message));
+    try {
+      const msg = await warmUpNativeTts();
+      nativeReady = true;
+      emitProgress({
+        status: 'ready',
+        percent: 100,
+        message: msg || 'Native Rust Kokoro-82M ready (multi-threaded ONNX)',
       });
-      pendingRequests.clear();
-      worker = null;
-      workerInitPromise = null;
-    };
-
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    w.postMessage({ type: 'init', proxyBase, origin });
-    worker = w;
-    return w;
+    } catch (err) {
+      warmUpPromise = null;
+      const msg = err instanceof Error ? err.message : String(err);
+      emitProgress({
+        status: 'error',
+        percent: 0,
+        message: `Native Kokoro error: ${msg}`,
+      });
+      throw err;
+    }
   })();
 
-  return workerInitPromise;
+  return warmUpPromise;
 }
 
-/** Eagerly spins up the worker and loads Kokoro-82M into GPU/RAM ahead of time */
-export async function ensureKokoroReady(): Promise<void> {
-  await getWorker();
-}
-
-/** Cancels queued low-priority prewarms (e.g., when changing voice/speed or leaving a lesson) */
 export function cancelLowPriorityKokoroJobs(): void {
-  if (worker) {
-    worker.postMessage({ type: 'cancel_low_priority' });
-  }
+  // Native Rust backend caches synthesized WAVs permanently on disk, so let in-flight
+  // synthesis finish cleanly and warm the disk cache for future replays.
 }
 
-/** Hard-cancels all pending synthesis jobs (only for explicit voice/speed reset) */
 export function cancelPendingKokoroJobs(): void {
-  if (worker) {
-    worker.postMessage({ type: 'cancel_all' });
-  }
+  // No-op: native Rust calls complete cleanly without risking worker epoch cancellation races.
 }
 
 export async function synthesizeKokoroChunk(
@@ -198,6 +133,10 @@ export async function synthesizeKokoroChunk(
   speed: number,
   priority: 'high' | 'low' = 'high',
 ): Promise<KokoroAudioChunk> {
+  if (!isTauriRuntime()) {
+    throw new Error('NATIVE_RUST_TTS_UNAVAILABLE_IN_BROWSER_PREVIEW');
+  }
+
   const safeVoice = KOKORO_VOICES.some((v) => v.id === voiceId)
     ? voiceId
     : 'af_bella';
@@ -209,40 +148,74 @@ export async function synthesizeKokoroChunk(
   if (cached) return cached;
 
   const existing = inFlightByKey.get(cacheKey);
-  if (existing) {
-    if (priority === 'high' && worker) {
-      worker.postMessage({ type: 'promote', reqId: existing.reqId });
-    }
-    return existing.promise;
-  }
+  if (existing) return existing;
 
-  const reqId = nextReqId++;
   const jobPromise = (async () => {
-    const w = await getWorker();
-    return new Promise<KokoroAudioChunk>((resolve, reject) => {
-      pendingRequests.set(reqId, { cacheKey, resolve, reject });
-      w.postMessage({
-        type: 'generate',
-        reqId,
+    if (priority === 'high') {
+      emitProgress({
+        status: nativeReady ? 'synthesizing' : 'loading',
+        percent: nativeReady ? 100 : 40,
+        message: nativeReady
+          ? `Synthesizing (${safeVoice})...`
+          : 'Loading native Rust Kokoro-82M ONNX model...',
+      });
+    }
+
+    try {
+      const res = await synthesizeTtsAudio({
         text: cleanText,
+        provider: 'builtin_kokoro',
         voiceId: safeVoice,
         speed: clampedSpeed,
-        priority,
       });
-    });
+
+      if (!res.audioBase64) {
+        throw new Error('Native Rust Kokoro returned empty audio payload');
+      }
+
+      const wavBuffer = base64ToArrayBuffer(res.audioBase64);
+      const chunk: KokoroAudioChunk = {
+        wavBuffer,
+        mimeType: res.mimeType || 'audio/wav',
+      };
+      audioChunkCache.set(cacheKey, chunk);
+      nativeReady = true;
+
+      if (priority === 'high') {
+        emitProgress({
+          status: 'ready',
+          percent: 100,
+          message: 'Native Rust Kokoro-82M ready (multi-threaded ONNX)',
+        });
+      }
+
+      return chunk;
+    } catch (err) {
+      if (priority === 'high') {
+        const msg = err instanceof Error ? err.message : String(err);
+        emitProgress({
+          status: 'error',
+          percent: 0,
+          message: `Native Kokoro error: ${msg}`,
+        });
+      }
+      throw err;
+    } finally {
+      inFlightByKey.delete(cacheKey);
+    }
   })();
 
-  inFlightByKey.set(cacheKey, { reqId, promise: jobPromise });
+  inFlightByKey.set(cacheKey, jobPromise);
   return jobPromise;
 }
 
-/** Fire-and-forget low-priority background pre-synthesis (never blocks active speech!) */
+/** Fire-and-forget background pre-synthesis into Rust disk cache & memory */
 export function prewarmKokoroChunk(
   text: string,
   voiceId: string,
   speed: number,
 ): void {
-  if (!text.trim()) return;
+  if (!isTauriRuntime() || !text.trim()) return;
   void synthesizeKokoroChunk(text, voiceId, speed, 'low').catch(() => {
     // Silent background prewarm
   });

@@ -1,4 +1,4 @@
-import { synthesizeTtsAudio } from '../lib/tauri';
+import { isTauriRuntime, synthesizeTtsAudio } from '../lib/tauri';
 import { AppSettings, parseAiProviderConfig } from '../types/domain';
 import {
   cancelLowPriorityKokoroJobs,
@@ -310,26 +310,6 @@ export function splitIntoSpeakableChunks(raw: string): string[] {
   return chunks;
 }
 
-interface TimedChunk {
-  text: string;
-  startChar: number;
-  endChar: number;
-}
-
-function splitIntoTimedChunks(raw: string): TimedChunk[] {
-  const chunks = splitIntoSpeakableChunks(raw);
-  const timed: TimedChunk[] = [];
-  let cursor = 0;
-  for (const chunk of chunks) {
-    const found = raw.indexOf(chunk, cursor);
-    const startChar = found >= 0 ? found : cursor;
-    const endChar = startChar + chunk.length;
-    timed.push({ text: chunk, startChar, endChar });
-    cursor = Math.min(raw.length, endChar);
-  }
-  return timed;
-}
-
 async function decodeKokoroChunkToAudioBuffer(
   ctx: AudioContext,
   chunk: KokoroAudioChunk,
@@ -407,21 +387,21 @@ export function prewarmSlideNarration(
   },
   role: VoiceRole = 'narrator',
 ): void {
-  if (settings.ttsProvider !== 'builtin_kokoro') return;
-  const chunks = splitIntoSpeakableChunks(text);
-  if (chunks.length === 0) return;
+  if (settings.ttsProvider !== 'builtin_kokoro' || !isTauriRuntime()) return;
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean) return;
   const voiceId = resolveVoiceIdForRole(
     { ttsVoiceId: settings.ttsVoiceId, aiConfigJson: settings.aiConfigJson ?? '{}' },
     role,
   );
-  for (const chunk of chunks) {
-    prewarmKokoroChunk(chunk, voiceId, settings.ttsSpeed || 1.0);
-  }
+  // Native Rust loqui-kokoro handles 510-phoneme chunking & silence trimming internally
+  // in one continuous pass, so prewarm the whole beat text as a single unified utterance!
+  prewarmKokoroChunk(clean, voiceId, settings.ttsSpeed || 1.0);
 }
 
 /**
- * Eagerly pre-synthesizes a list of upcoming narration texts in low-priority
- * background order so every beat plays instantaneously with 0ms wait.
+ * Eagerly pre-synthesizes a list of upcoming narration texts in background order
+ * into Native Rust disk cache + memory so every beat transition is 0ms instant.
  */
 export function prewarmNarrationBatch(
   texts: string[],
@@ -430,16 +410,16 @@ export function prewarmNarrationBatch(
   },
   role: VoiceRole = 'narrator',
 ): void {
-  if (settings.ttsProvider !== 'builtin_kokoro') return;
+  if (settings.ttsProvider !== 'builtin_kokoro' || !isTauriRuntime()) return;
   const voiceId = resolveVoiceIdForRole(
     { ttsVoiceId: settings.ttsVoiceId, aiConfigJson: settings.aiConfigJson ?? '{}' },
     role,
   );
   const speed = settings.ttsSpeed || 1.0;
   for (const text of texts) {
-    const chunks = splitIntoSpeakableChunks(text);
-    for (const chunk of chunks) {
-      prewarmKokoroChunk(chunk, voiceId, speed);
+    const clean = text.replace(/\s+/g, ' ').trim();
+    if (clean) {
+      prewarmKokoroChunk(clean, voiceId, speed);
     }
   }
 }
@@ -474,8 +454,8 @@ export async function speakNarration(
 
   emitPlayback({ activeSourceId: sourceId, status: 'loading', progress: 0, activeCharIndex: 0 });
 
-  // 1) Built-in Kokoro-82M Neural TTS — Gapless Web Audio API Scheduling!
-  if (settings.ttsProvider === 'builtin_kokoro') {
+  // 1) Native Rust Built-In Kokoro-82M Neural TTS — Single Unified Continuous Utterance!
+  if (settings.ttsProvider === 'builtin_kokoro' && isTauriRuntime()) {
     try {
       const ctx = getOrCreateAudioContext();
       if (!ctx) throw new Error('Web Audio API unavailable');
@@ -483,118 +463,63 @@ export async function speakNarration(
         await ctx.resume().catch(() => {});
       }
 
-      const timedChunks = splitIntoTimedChunks(clean);
       const speed = settings.ttsSpeed || 1.0;
-      const totalChars = Math.max(1, timedChunks.reduce((acc, c) => acc + c.text.length, 0));
+      // Native Rust loqui-kokoro handles internal 510-phoneme chunking, edge-silence trimming,
+      // and peak normalization across the entire beat — ZERO pauses between sentences!
+      const chunkData = await synthesizeKokoroChunk(clean, resolvedVoiceId, speed, 'high');
+      if (myToken !== playbackToken) return;
 
-      // Kick off high-priority synthesis for ALL chunks of this beat in order so chunk 1
-      // finishes while chunk 0 is still speaking!
-      const chunkPromises = timedChunks.map((c) =>
-        synthesizeKokoroChunk(c.text, resolvedVoiceId, speed, 'high'),
-      );
+      const audioBuffer = await decodeKokoroChunkToAudioBuffer(ctx, chunkData);
+      if (myToken !== playbackToken) return;
 
-      interface ScheduledSegment {
-        chunk: TimedChunk;
-        startTime: number;
-        endTime: number;
-        baseChars: number;
+      if (ctx.state === 'suspended' && playbackState.status !== 'paused') {
+        await ctx.resume().catch(() => {});
       }
 
-      const scheduledSegments: ScheduledSegment[] = [];
-      let nextScheduleTime = 0;
-      let consumedChars = 0;
-      let lastSourceEndedPromise: Promise<void> = Promise.resolve();
+      const startAt = ctx.currentTime + 0.01;
+      const duration = Math.max(0.05, audioBuffer.duration);
 
-      // Start 60fps word-highlighting RAF tracker synced directly to hardware AudioContext clock!
-      const startClockTracker = () => {
-        stopProgressLoop();
-        const tick = () => {
-          if (myToken !== playbackToken) {
-            stopProgressLoop();
-            return;
-          }
-          if (playbackState.status === 'playing' && scheduledSegments.length > 0) {
-            const now = ctx.currentTime;
-            // Find active scheduled segment
-            let seg = scheduledSegments[scheduledSegments.length - 1];
-            for (let i = 0; i < scheduledSegments.length; i += 1) {
-              if (now <= scheduledSegments[i].endTime) {
-                seg = scheduledSegments[i];
-                break;
-              }
-            }
-            const segDur = Math.max(0.05, seg.endTime - seg.startTime);
-            const segFrac = Math.max(0, Math.min(1, (now - seg.startTime) / segDur));
-            const overall = Math.max(
-              0,
-              Math.min(1, (seg.baseChars + seg.chunk.text.length * segFrac) / totalChars),
-            );
-            const localChar = resolveCharIndexForProgress(seg.chunk.text, segFrac);
-            emitPlayback({
-              activeSourceId: sourceId,
-              status: 'playing',
-              progress: overall,
-              activeCharIndex: seg.chunk.startChar + localChar,
-            });
-          }
-          progressRafId = window.requestAnimationFrame(tick);
+      const source = ctx.createBufferSource();
+      source.buffer = audioBuffer;
+      source.connect(ctx.destination);
+      activeBufferSources.add(source);
+
+      const endedP = new Promise<void>((resolve) => {
+        source.onended = () => {
+          activeBufferSources.delete(source);
+          resolve();
         };
-        progressRafId = window.requestAnimationFrame(tick);
-      };
+      });
 
-      for (let i = 0; i < timedChunks.length; i += 1) {
-        const chunkData = await chunkPromises[i];
-        if (myToken !== playbackToken) return;
+      source.start(startAt);
+      emitPlayback({
+        activeSourceId: sourceId,
+        status: 'playing',
+        progress: 0,
+        activeCharIndex: 0,
+      });
 
-        const audioBuffer = await decodeKokoroChunkToAudioBuffer(ctx, chunkData);
-        if (myToken !== playbackToken) return;
-
-        if (ctx.state === 'suspended' && playbackState.status !== 'paused') {
-          await ctx.resume().catch(() => {});
+      // 60fps word-highlighting tracker synced directly to hardware AudioContext clock
+      stopProgressLoop();
+      const tick = () => {
+        if (myToken !== playbackToken) {
+          stopProgressLoop();
+          return;
         }
-
-        const now = ctx.currentTime;
-        const startAt = i === 0 ? now + 0.01 : Math.max(now + 0.005, nextScheduleTime);
-        const endAt = startAt + audioBuffer.duration;
-        nextScheduleTime = endAt;
-
-        const source = ctx.createBufferSource();
-        source.buffer = audioBuffer;
-        source.connect(ctx.destination);
-        activeBufferSources.add(source);
-
-        const seg: ScheduledSegment = {
-          chunk: timedChunks[i],
-          startTime: startAt,
-          endTime: endAt,
-          baseChars: consumedChars,
-        };
-        scheduledSegments.push(seg);
-        consumedChars += timedChunks[i].text.length;
-
-        const endedP = new Promise<void>((resolve) => {
-          source.onended = () => {
-            activeBufferSources.delete(source);
-            resolve();
-          };
-        });
-        lastSourceEndedPromise = endedP;
-
-        source.start(startAt);
-
-        if (i === 0) {
+        if (playbackState.status === 'playing') {
+          const frac = Math.max(0, Math.min(1, (ctx.currentTime - startAt) / duration));
           emitPlayback({
             activeSourceId: sourceId,
             status: 'playing',
-            progress: 0,
-            activeCharIndex: timedChunks[0].startChar,
+            progress: frac,
+            activeCharIndex: resolveCharIndexForProgress(clean, frac),
           });
-          startClockTracker();
         }
-      }
+        progressRafId = window.requestAnimationFrame(tick);
+      };
+      progressRafId = window.requestAnimationFrame(tick);
 
-      // Wait cleanly for the final scheduled AudioBufferSourceNode to finish playing
-      await lastSourceEndedPromise;
+      await endedP;
       stopProgressLoop();
 
       if (myToken === playbackToken) {
@@ -611,9 +536,7 @@ export async function speakNarration(
       stopProgressLoop();
       if (myToken === playbackToken) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (msg !== 'KOKORO_CANCELLED') {
-          console.warn('Kokoro-82M unavailable in current runtime; falling back cleanly:', msg);
-        }
+        console.warn('Native Rust Kokoro-82M playback failed:', msg);
         emitPlayback({ activeSourceId: null, status: 'idle', progress: 0, activeCharIndex: -1 });
         onEnd?.(false);
       }

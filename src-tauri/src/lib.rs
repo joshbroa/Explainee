@@ -10,6 +10,7 @@ mod gamification;
 mod ingestion;
 mod lesson_engine;
 mod models;
+mod native_tts;
 mod voice;
 
 use std::sync::Arc;
@@ -18,6 +19,7 @@ use tauri::Manager;
 use crate::ai::kokoro_proxy::KokoroProxyManager;
 use crate::ai::mcp_server::EmbeddedMcpManager;
 use crate::db::Database;
+use crate::native_tts::NativeKokoroManager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -44,10 +46,12 @@ pub fn run() {
             );
 
             let mcp_manager = EmbeddedMcpManager::new(Arc::clone(&database));
-            let kokoro_proxy = KokoroProxyManager::new(kokoro_cache_dir);
+            let kokoro_proxy = KokoroProxyManager::new(kokoro_cache_dir.clone());
+            let native_kokoro = Arc::new(NativeKokoroManager::new(kokoro_cache_dir));
             app.manage(database);
             app.manage(mcp_manager);
             app.manage(kokoro_proxy);
+            app.manage(native_kokoro);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -63,6 +67,7 @@ pub fn run() {
             commands::get_mcp_server_status,
             commands::toggle_mcp_server,
             commands::ensure_kokoro_proxy,
+            commands::warm_up_native_tts,
             commands::generate_lesson_autonomously,
             commands::synthesize_tts_audio,
             commands::transcribe_stt_audio,

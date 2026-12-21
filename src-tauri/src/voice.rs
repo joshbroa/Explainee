@@ -10,6 +10,7 @@ use serde_json::json;
 use crate::ai::secrets::get_api_key;
 use crate::ai::AiProviderConfig;
 use crate::error::{AppError, AppResult};
+use crate::native_tts::NativeKokoroManager;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,6 +56,7 @@ fn cache_key(provider: &str, voice: &str, speed: f64, text: &str) -> String {
 
 pub async fn synthesize_tts(
     app_data_dir: &Path,
+    native_kokoro: &NativeKokoroManager,
     cfg: &AiProviderConfig,
     default_provider: &str,
     default_voice: &str,
@@ -62,17 +64,56 @@ pub async fn synthesize_tts(
     input: SynthesizeTtsInput,
 ) -> AppResult<SynthesizeTtsResult> {
     let provider = input.provider.as_deref().unwrap_or(default_provider);
-    if provider == "web_speech" || provider == "builtin_kokoro" {
+    if provider == "web_speech" {
         return Ok(SynthesizeTtsResult {
-            use_web_speech: provider == "web_speech",
+            use_web_speech: true,
             audio_base64: None,
-            mime_type: "audio/mpeg".into(),
+            mime_type: "audio/wav".into(),
             cached_relative_path: None,
         });
     }
 
     let voice = input.voice_id.as_deref().unwrap_or(default_voice);
     let speed = input.speed.unwrap_or(default_speed).clamp(0.75, 2.0);
+
+    // 1) Native Rust Built-In Kokoro-82M Neural TTS (Multi-threaded ONNX Runtime + Pure-Rust G2P)
+    if provider == "builtin_kokoro" {
+        let safe_voice = NativeKokoroManager::normalize_voice_id(voice);
+        let key = cache_key("builtin_kokoro_rust_v1", &safe_voice, speed, &input.text);
+        let rel_path = format!("audio_cache/{key}.wav");
+        let full_path = app_data_dir.join(&rel_path);
+
+        if full_path.exists() {
+            if let Ok(bytes) = tokio::fs::read(&full_path).await {
+                if !bytes.is_empty() {
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                    return Ok(SynthesizeTtsResult {
+                        use_web_speech: false,
+                        audio_base64: Some(b64),
+                        mime_type: "audio/wav".into(),
+                        cached_relative_path: Some(rel_path),
+                    });
+                }
+            }
+        }
+
+        let wav_bytes = native_kokoro
+            .synthesize_wav(&input.text, &safe_voice, speed as f32)
+            .await?;
+
+        if let Some(parent) = full_path.parent() {
+            let _ = tokio::fs::create_dir_all(parent).await;
+        }
+        let _ = tokio::fs::write(&full_path, &wav_bytes).await;
+
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&wav_bytes);
+        return Ok(SynthesizeTtsResult {
+            use_web_speech: false,
+            audio_base64: Some(b64),
+            mime_type: "audio/wav".into(),
+            cached_relative_path: Some(rel_path),
+        });
+    }
 
     let key = cache_key(provider, voice, speed, &input.text);
     let rel_path = format!("audio_cache/{key}.mp3");

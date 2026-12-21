@@ -1,1 +1,1 @@
-Milestone 7 (v0.7.5): Full KaTeX LaTeX Math Rendering Across Learning Views + High-Performance WebGPU Kokoro-82M Neural TTS with Zero-Copy Silence-Trimmed Gapless Web Audio Scheduling, Eager Warmup & Whole-Scene Pre-Buffering
+Milestone 7 (v0.7.6): Native Multi-Threaded Rust Kokoro-82M Neural TTS Backend (loqui-kokoro + ONNX Runtime + Pure-Rust G2P, Permanent Disk WAV Cache & Unified Zero-Pause Web Audio Playback)

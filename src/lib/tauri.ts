@@ -1692,6 +1692,11 @@ export async function ensureKokoroProxy(): Promise<string | null> {
   }
 }
 
+export async function warmUpNativeTts(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<string>('warm_up_native_tts');
+}
+
 export async function syncConceptTimer(input: {
   sessionId: string;
   conceptId: string;
