@@ -2070,8 +2070,13 @@ export async function submitTeachingReply(input: {
   const prog = session.conceptsProgress[concept.id];
   const isFirst = !prog.firstAttemptDone;
   const wasAlreadyMastered = prog.mastered;
+  const hasWhiteboard = Boolean(input.whiteboardPngBase64);
   const words = input.userText.trim().split(/\s+/).filter(Boolean);
   const lower = input.userText.toLowerCase();
+
+  if (words.length === 0 && !hasWhiteboard) {
+    throw new Error('Reply cannot be empty — type an explanation or draw on the whiteboard.');
+  }
 
   const newlyCleared: number[] = [];
   q.criteria.forEach((crit, idx) => {
@@ -2085,7 +2090,7 @@ export async function submitTeachingReply(input: {
       newlyCleared.push(idx);
     }
   });
-  if (newlyCleared.length === 0 && words.length >= 8) {
+  if (newlyCleared.length === 0 && (words.length >= 8 || hasWhiteboard)) {
     const nextIdx = q.criteria.findIndex((_, i) => !prog.clearedIndices.includes(i));
     if (nextIdx >= 0) newlyCleared.push(nextIdx);
   }
@@ -2673,8 +2678,13 @@ export async function submitConsolidationAnswer(input: {
   const item = session.items[session.currentItemIndex];
   const isFirst = !item.firstAttemptDone;
   const wasMastered = item.mastered;
+  const hasWhiteboard = Boolean(input.whiteboardPngBase64);
   const words = input.userText.trim().split(/\s+/).filter(Boolean);
   const lower = input.userText.toLowerCase();
+
+  if (words.length === 0 && !hasWhiteboard) {
+    throw new Error('Answer cannot be empty — type an explanation or draw on the whiteboard.');
+  }
 
   const newlyCleared: number[] = [];
   item.criteria.forEach((crit, idx) => {
@@ -2687,7 +2697,7 @@ export async function submitConsolidationAnswer(input: {
       newlyCleared.push(idx);
     }
   });
-  if (newlyCleared.length === 0 && words.length >= 8) {
+  if (newlyCleared.length === 0 && (words.length >= 8 || hasWhiteboard)) {
     const nextIdx = item.criteria.findIndex((_, i) => !item.clearedIndices.includes(i));
     if (nextIdx >= 0) newlyCleared.push(nextIdx);
   }

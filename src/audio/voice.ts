@@ -348,6 +348,7 @@ function playAudioUrlFallback(
   url: string,
   myToken: number,
   onChunkProgress?: (frac: number) => void,
+  startFraction = 0,
 ): Promise<boolean> {
   return new Promise((resolve) => {
     if (myToken !== playbackToken) {
@@ -356,12 +357,22 @@ function playAudioUrlFallback(
     }
     const audio = new Audio(url);
     activeFallbackAudioEl = audio;
+    const clampedStart = Math.max(0, Math.min(0.98, startFraction));
+    let appliedSeek = clampedStart <= 0;
+
+    const applySeekIfReady = () => {
+      if (!appliedSeek && audio.duration && Number.isFinite(audio.duration) && audio.duration > 0) {
+        appliedSeek = true;
+        audio.currentTime = audio.duration * clampedStart;
+      }
+    };
 
     const tick = () => {
       if (myToken !== playbackToken || activeFallbackAudioEl !== audio) {
         stopProgressLoop();
         return;
       }
+      applySeekIfReady();
       if (audio.duration && Number.isFinite(audio.duration) && audio.duration > 0) {
         onChunkProgress?.(Math.max(0, Math.min(1, audio.currentTime / audio.duration)));
       }
@@ -375,18 +386,21 @@ function playAudioUrlFallback(
       if (activeFallbackAudioEl === audio) {
         activeFallbackAudioEl = null;
       }
+      audio.onloadedmetadata = null;
       audio.onended = null;
       audio.onerror = null;
       if (ok) onChunkProgress?.(1);
       resolve(ok);
     };
 
+    audio.onloadedmetadata = applySeekIfReady;
     audio.onended = () => finish(true);
     audio.onerror = () => finish(false);
 
     audio
       .play()
       .then(() => {
+        applySeekIfReady();
         if (myToken === playbackToken && typeof window !== 'undefined') {
           stopProgressLoop();
           progressRafId = window.requestAnimationFrame(tick);
@@ -446,12 +460,18 @@ export async function speakNarration(
     aiConfigJson?: string;
   },
   onEnd?: (completed?: boolean) => void,
-  options?: { role?: VoiceRole; voiceIdOverride?: string; sourceId?: string },
+  options?: {
+    role?: VoiceRole;
+    voiceIdOverride?: string;
+    sourceId?: string;
+    startFraction?: number;
+  },
 ): Promise<void> {
   stopSpeaking();
   const myToken = playbackToken;
   const clean = text.trim();
   const sourceId = options?.sourceId ?? '__global__';
+  const startFrac = Math.max(0, Math.min(0.98, options?.startFraction ?? 0));
 
   if (!clean) {
     onEnd?.(true);
@@ -480,8 +500,8 @@ export async function speakNarration(
   emitPlayback({
     activeSourceId: sourceId,
     status: 'loading',
-    progress: 0,
-    activeCharIndex: 0,
+    progress: startFrac,
+    activeCharIndex: resolveCharIndexForProgress(clean, startFrac),
     loadingStartedAt: performance.now(),
     loadingEstimatedMs: estimatedMs,
     loadingLabel,
@@ -498,8 +518,6 @@ export async function speakNarration(
       }
 
       const speed = settings.ttsSpeed || 1.0;
-      // Native Rust loqui-kokoro handles internal 510-phoneme chunking, edge-silence trimming,
-      // and peak normalization across the entire beat — ZERO pauses between sentences!
       const chunkData = await synthesizeKokoroChunk(clean, resolvedVoiceId, speed, 'high');
       if (myToken !== playbackToken) return;
 
@@ -510,8 +528,7 @@ export async function speakNarration(
         await tryResumeAudioContextWithTimeout(ctx, 180);
       }
 
-      // If WebView2 still kept AudioContext suspended (e.g. cold launch with zero clicks),
-      // fall back cleanly to HTMLAudioElement playback for this WAV so autoplay NEVER stalls!
+      // If WebView2 still kept AudioContext suspended, fall back cleanly to HTMLAudioElement
       if (ctx.state !== 'running' && chunkData.wavBuffer) {
         const blob = new Blob([chunkData.wavBuffer], { type: chunkData.mimeType || 'audio/wav' });
         const url = URL.createObjectURL(blob);
@@ -519,19 +536,24 @@ export async function speakNarration(
           emitPlayback({
             activeSourceId: sourceId,
             status: 'playing',
-            progress: 0,
-            activeCharIndex: 0,
+            progress: startFrac,
+            activeCharIndex: resolveCharIndexForProgress(clean, startFrac),
           });
-          const ok = await playAudioUrlFallback(url, myToken, (frac) => {
-            if (myToken === playbackToken && playbackState.status === 'playing') {
-              emitPlayback({
-                activeSourceId: sourceId,
-                status: 'playing',
-                progress: frac,
-                activeCharIndex: resolveCharIndexForProgress(clean, frac),
-              });
-            }
-          });
+          const ok = await playAudioUrlFallback(
+            url,
+            myToken,
+            (frac) => {
+              if (myToken === playbackToken && playbackState.status === 'playing') {
+                emitPlayback({
+                  activeSourceId: sourceId,
+                  status: 'playing',
+                  progress: frac,
+                  activeCharIndex: resolveCharIndexForProgress(clean, frac),
+                });
+              }
+            },
+            startFrac,
+          );
           if (myToken === playbackToken) {
             emitPlayback({
               activeSourceId: null,
@@ -549,6 +571,8 @@ export async function speakNarration(
 
       const startAt = ctx.currentTime + 0.01;
       const duration = Math.max(0.05, audioBuffer.duration);
+      const offsetSec = Math.max(0, Math.min(duration - 0.05, duration * startFrac));
+      const virtualStart = startAt - offsetSec;
 
       const source = ctx.createBufferSource();
       source.buffer = audioBuffer;
@@ -562,12 +586,12 @@ export async function speakNarration(
         };
       });
 
-      source.start(startAt);
+      source.start(startAt, offsetSec);
       emitPlayback({
         activeSourceId: sourceId,
         status: 'playing',
-        progress: 0,
-        activeCharIndex: 0,
+        progress: startFrac,
+        activeCharIndex: resolveCharIndexForProgress(clean, startFrac),
       });
 
       // 60fps word-highlighting tracker synced directly to hardware AudioContext clock
@@ -578,7 +602,7 @@ export async function speakNarration(
           return;
         }
         if (playbackState.status === 'playing') {
-          const frac = Math.max(0, Math.min(1, (ctx.currentTime - startAt) / duration));
+          const frac = Math.max(0, Math.min(1, (ctx.currentTime - virtualStart) / duration));
           emitPlayback({
             activeSourceId: sourceId,
             status: 'playing',

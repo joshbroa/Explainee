@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   RotateCcw,
@@ -1025,6 +1025,11 @@ function EquationVideoScene({
   const terms = visual.terms ?? [];
   const [manualTermId, setManualTermId] = useState<string | null>(null);
 
+  // Follow the video automatically whenever the beat advances
+  useEffect(() => {
+    setManualTermId(null);
+  }, [beatIndex]);
+
   const focusedTerm: SceneEquationTerm | null =
     (manualTermId ? terms.find((t) => t.id === manualTermId) : null) ??
     terms.find((t) => highlightSet.has(t.id)) ??
@@ -1047,7 +1052,8 @@ function EquationVideoScene({
         <div className="flex items-center justify-center flex-wrap gap-2">
           {terms.map((term) => {
             const palette = getTone(term.tone);
-            const isHighlighted = highlightSet.has(term.id) || focusedTerm?.id === term.id;
+            // Strictly highlight ONLY the single active term summarized in the spotlight card below
+            const isSelected = focusedTerm?.id === term.id;
             return (
               <button
                 key={term.id}
@@ -1055,13 +1061,13 @@ function EquationVideoScene({
                 onClick={(e) => {
                   e.stopPropagation();
                   sfx.play('ui_click');
-                  setManualTermId((prev) => (prev === term.id ? null : term.id));
+                  setManualTermId(term.id);
                 }}
                 className="px-3 py-1.5 rounded-md border transition-all cursor-pointer inline-flex items-center gap-2"
                 style={{
-                  backgroundColor: isHighlighted ? palette.fill : '#FFFFFF',
-                  borderColor: isHighlighted ? palette.stroke : '#CBD5E1',
-                  boxShadow: isHighlighted ? `0 0 0 2px ${palette.badgeBg}` : undefined,
+                  backgroundColor: isSelected ? palette.fill : '#FFFFFF',
+                  borderColor: isSelected ? palette.stroke : '#CBD5E1',
+                  boxShadow: isSelected ? `0 0 0 2px ${palette.badgeBg}` : undefined,
                 }}
               >
                 <span className="text-[14px] font-semibold" style={{ color: palette.text }}>
@@ -1125,9 +1131,9 @@ function EquationVideoScene({
       )}
 
       {visual.workedSubstitution && (
-        <div className="w-full max-w-3xl px-4 py-2.5 rounded-md bg-white border border-[#E2E8F0] flex items-center gap-2.5 text-[12.5px] text-[#0F172A]">
-          <Sparkles className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />
-          <div className="min-w-0 leading-relaxed">
+        <div className="w-full max-w-3xl px-4 py-2.5 rounded-md bg-white border border-[#E2E8F0] flex items-start gap-2.5 text-[12.5px] text-[#0F172A]">
+          <Sparkles className="w-3.5 h-3.5 text-[#2563EB] shrink-0 mt-0.5" />
+          <div className="min-w-0 flex-1 leading-relaxed break-words">
             <MathText text={visual.workedSubstitution} />
           </div>
         </div>

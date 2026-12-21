@@ -103,6 +103,9 @@ export function normalizeMathToLatex(raw: string): string {
     '\\frac{$1}{$2}',
   );
 
+  // Convert parenthesized exponents like `x^(1/2)` or `x^(-1/2)` into `x^{1/2}`
+  s = s.replace(/\^\(([^()]+)\)/g, '^{$1}');
+
   // Convert √(expr) or √x
   s = s.replace(/√\(([^()]+)\)/g, '\\sqrt{$1}');
   s = s.replace(/√([a-zA-Z0-9])/g, '\\sqrt{$1}');
@@ -201,7 +204,7 @@ function parseMixedMathText(input: string): TextSegment[] {
     // Detect bare LaTeX commands, brace-subscripts/superscripts (`lim_{h→0}`, `\frac{a}{b}`, `n_{\max}`),
     // bare identifier subscripts (`n_max`), `floor(...)`, or bracketed algebraic fractions (`[(x+h)³ - x³]/h`)
     const bareRegex =
-      /(?:\\(?:frac|sqrt|lim|sum|int|Delta|lambda|theta|pi|sin|cos|tan|cdot|times|to|le|ge|approx|infty|text|mathrm|left|right)\b(?:\{[^}]*\})*(?:_\{[^}]*\}|\^\{[^}]*\})*|\blim_\{[^}]+\}|\bfloor\([^()]+\)|\[[^\[\]]+\]\s*\/\s*(?:\([^()]+\)|[a-zA-Z0-9\\_{}^]+)|[a-zA-Z0-9)][_^]\{[^}]+\}|\b[a-zA-Z]_[a-zA-Z]{2,}\b)/g;
+      /(?:\\(?:frac|sqrt|lim|sum|int|Delta|lambda|theta|pi|sin|cos|tan|cdot|times|to|le|ge|approx|infty|text|mathrm|left|right)\b(?:\{[^}]*\})*(?:_\{[^}]*\}|\^\{[^}]*\})*|\blim_\{[^}]+\}|\bfloor\([^()]+\)|\[[^\[\]]+\]\s*\/\s*(?:\([^()]+\)|[a-zA-Z0-9\\_{}^]+)|[a-zA-Z0-9)]\^\([^()]+\)|[a-zA-Z0-9)][_^]\{[^}]+\}|\b[a-zA-Z]_[a-zA-Z]{2,}\b)/g;
     let bLast = 0;
     let bm: RegExpExecArray | null;
     while ((bm = bareRegex.exec(plain)) !== null) {

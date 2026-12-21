@@ -852,8 +852,14 @@ pub async fn submit_consolidation_answer(
     input: SubmitConsolidationAnswerInput,
 ) -> AppResult<ConsolidationSessionView> {
     let trimmed = input.user_text.trim();
-    if trimmed.is_empty() {
-        return Err(AppError::Validation("Answer cannot be empty".into()));
+    let has_whiteboard_input = input
+        .whiteboard_png_base64
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    if trimmed.is_empty() && !has_whiteboard_input {
+        return Err(AppError::Validation(
+            "Answer cannot be empty — type an explanation or draw on the whiteboard.".into(),
+        ));
     }
 
     let (status, current_idx, mut items, mut messages, mut total_gems, mut total_xp) =
@@ -941,6 +947,12 @@ pub async fn submit_consolidation_answer(
    - React naturally like a fellow student: if everything is now clear (all criteria cleared), thank the learner warmly in 1–2 short sentences saying it totally makes sense now and ask ZERO new questions! If something is still unexplained, ask ONE genuine, curious classmate question about the part you still don't get (never revealing the hidden answer)."
             );
 
+            let learner_answer_for_prompt = if trimmed.is_empty() && wb_rel.is_some() {
+                "(No typed text — learner submitted a handwritten/drawn answer directly on the attached whiteboard image. Inspect the attached PNG carefully via Read and grade their whiteboard work against the mark scheme.)"
+            } else {
+                trimmed
+            };
+
             let prompt = format!(
                 "ACTIVE RECALL CONCEPT: {}\nQUESTION ({} marks): {}\nALREADY_MASTERED: {}\nMARK SCHEME:\n{}\n\nLEARNER ANSWER:\n{}\nWHITEBOARD_ATTACHED: {}",
                 item.concept_title,
@@ -948,7 +960,7 @@ pub async fn submit_consolidation_answer(
                 item.question_prompt,
                 was_already_mastered,
                 criteria_list,
-                trimmed,
+                learner_answer_for_prompt,
                 wb_rel.is_some()
             );
 

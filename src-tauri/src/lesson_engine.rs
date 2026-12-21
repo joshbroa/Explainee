@@ -774,8 +774,8 @@ pub(crate) fn heuristic_evaluate(
         }
     }
 
-    // Ensure a reasonably detailed explanation makes visible progress in Demo mode
-    if newly_cleared.is_empty() && word_count >= 10 {
+    // Ensure a reasonably detailed explanation (or a whiteboard-only sketch) makes visible progress in Demo mode
+    if newly_cleared.is_empty() && (word_count >= 10 || (has_whiteboard && word_count == 0)) {
         if let Some(next_unclaimed) = (0..criteria.len()).find(|i| !already_cleared.contains(i)) {
             newly_cleared.push(next_unclaimed);
         }
@@ -820,8 +820,14 @@ pub async fn submit_teaching_reply(
     input: SubmitTeachingReplyInput,
 ) -> AppResult<LessonSessionView> {
     let trimmed = input.user_text.trim();
-    if trimmed.is_empty() {
-        return Err(AppError::Validation("Reply cannot be empty".into()));
+    let has_whiteboard_input = input
+        .whiteboard_png_base64
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    if trimmed.is_empty() && !has_whiteboard_input {
+        return Err(AppError::Validation(
+            "Reply cannot be empty — type an explanation or draw on the whiteboard.".into(),
+        ));
     }
 
     let (lesson_id, current_idx, plan_json, state_json, status) =
@@ -886,12 +892,16 @@ pub async fn submit_teaching_reply(
         .into_iter()
         .rev()
         .map(|m| {
-            format!(
-                "{}: {}{}",
-                if m.sender_role == "user" { "LEARNER" } else { "STUDENT" },
-                m.content,
-                if m.has_whiteboard { " [with whiteboard drawing]" } else { "" }
-            )
+            let role = if m.sender_role == "user" { "LEARNER" } else { "STUDENT" };
+            if m.content.trim().is_empty() && m.has_whiteboard {
+                format!("{role}: [Submitted whiteboard drawing]")
+            } else {
+                format!(
+                    "{role}: {}{}",
+                    m.content,
+                    if m.has_whiteboard { " [with whiteboard drawing]" } else { "" }
+                )
+            }
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -901,11 +911,12 @@ pub async fn submit_teaching_reply(
             let (idxs, concise_val, misc, rat, mut reply) =
                 heuristic_evaluate(trimmed, &q.criteria, &already_cleared, whiteboard_rel.is_some());
             if whiteboard_rel.is_some()
-                && (trimmed.to_ascii_lowercase().contains("whiteboard")
+                && (trimmed.is_empty()
+                    || trimmed.to_ascii_lowercase().contains("whiteboard")
                     || trimmed.to_ascii_lowercase().contains("board")
                     || trimmed.to_ascii_lowercase().contains("draw"))
             {
-                reply = "I can see you attached a whiteboard sketch! In Offline Demo mode I can't run multimodal vision on drawings — switch to Claude Code CLI, Codex, or a vision-enabled BYOK/Local provider in Settings so I can read your diagram directly, or describe what you drew here.".into();
+                reply = "I can see your whiteboard sketch! In Offline Demo mode I can't run multimodal vision on handwritten drawings — switch to Claude Code CLI, Codex, or a vision-enabled BYOK/Local provider in Settings so I can read your diagram directly, or describe what you drew here.".into();
             }
             (idxs, concise_val, misc, None::<String>, rat, reply)
         } else {
@@ -974,6 +985,12 @@ Concept Student context: {}\nConcept Mentor context: {}",
                 concept.student_prompt_context, concept.mentor_prompt_context
             );
 
+            let learner_reply_for_prompt = if trimmed.is_empty() && whiteboard_rel.is_some() {
+                "(No typed text — learner submitted a handwritten/drawn answer directly on the attached whiteboard image. Inspect the attached PNG carefully via Read and grade their whiteboard work against the mark scheme.)"
+            } else {
+                trimmed
+            };
+
             let prompt = format!(
                 "CONCEPT: {}\nQUESTION ({} marks): {}\nALREADY_MASTERED: {}\nMARK SCHEME:\n{}\n\nRECENT CONVERSATION:\n{}\n\nLATEST LEARNER REPLY:\n{}\nWHITEBOARD_ATTACHED: {}",
                 concept.title,
@@ -982,7 +999,7 @@ Concept Student context: {}\nConcept Mentor context: {}",
                 was_already_mastered,
                 criteria_list,
                 recent_history,
-                trimmed,
+                learner_reply_for_prompt,
                 whiteboard_rel.is_some()
             );
 
@@ -2072,5 +2089,30 @@ mod tests {
         assert_eq!(restarted.lesson.status, "in_progress");
         let after_cancel = cancel_lesson_session(&db, &lesson.id).unwrap();
         assert_eq!(after_cancel.status, "completed");
+
+        // Whiteboard-only submission with empty user_text MUST succeed!
+        let s3 = start_or_resume_lesson_session(&db, &lesson.id, Some("teach")).unwrap();
+        let tiny_png_b64 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        let wb_only = submit_teaching_reply(
+            &db,
+            SubmitTeachingReplyInput {
+                session_id: s3.session_id.clone(),
+                concept_id: concept.id.clone(),
+                user_text: "   ".into(),
+                whiteboard_png_base64: Some(tiny_png_b64.into()),
+                whiteboard_strokes_json: Some("[]".into()),
+                timer_gems_available: 30,
+            },
+        )
+        .await
+        .unwrap();
+        let wb_msg = wb_only
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.channel == "student" && m.sender_role == "user")
+            .unwrap();
+        assert!(wb_msg.has_whiteboard);
+        assert_eq!(wb_msg.content, "");
     }
 }

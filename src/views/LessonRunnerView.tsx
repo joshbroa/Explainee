@@ -61,6 +61,7 @@ export function LessonRunnerView({
   onExitLesson,
 }: LessonRunnerViewProps) {
   const [swappedFocus, setSwappedFocus] = useState(false);
+  const [studentDraft, setStudentDraft] = useState('');
   const [strokes, setStrokes] = useState<WhiteboardStroke[]>([]);
   const [boardNotice, setBoardNotice] = useState<string | null>(null);
   const [sendingStudent, setSendingStudent] = useState(false);
@@ -167,6 +168,7 @@ export function LessonRunnerView({
     }
 
     setStrokes([]);
+    setStudentDraft('');
     setPendingStudentMsg(null);
     setPendingMentorText(null);
     setBoardNotice(null);
@@ -334,6 +336,7 @@ export function LessonRunnerView({
     if (!activeConcept) return false;
     const snapshotPng = whiteboardRef.current?.exportSnapshotPngBase64() ?? null;
     const strokesJson = whiteboardRef.current?.exportStrokesJson() ?? null;
+    if (!text.trim() && !snapshotPng) return false;
     const availableGems = showGemTimer ? TIMER_STAGES[timerStage].gems : 0;
 
     // Immediately show optimistic user message + AI thinking indicator
@@ -535,6 +538,8 @@ export function LessonRunnerView({
       onSendReply={handleSendStudentReply}
       onAdvanceStep={handleAdvanceStep}
       onLoadWhiteboardSnapshot={handleLoadWhiteboardSnapshot}
+      draft={studentDraft}
+      onDraftChange={setStudentDraft}
     />
   );
 

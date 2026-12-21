@@ -151,6 +151,18 @@ export function LessonLearningView({
 
   const [visualProgress, setVisualProgress] = useState(0);
   const [fallbackSilentBeat, setFallbackSilentBeat] = useState(false);
+  const [playTriggerSeq, setPlayTriggerSeq] = useState(0);
+  const [hoverScrub, setHoverScrub] = useState<{
+    pct: number;
+    timeSec: number;
+    label: string;
+  } | null>(null);
+
+  const isPlayingRef = useRef(true);
+  const startFractionRef = useRef(0);
+  const pausedFractionRef = useRef(0);
+  const scrubberRef = useRef<HTMLDivElement | null>(null);
+  const scrubbingRef = useRef(false);
 
   // Interactive parameter state (smoothly animated by beats; user can adjust via "Try Sliders")
   const [params, setParams] = useState<Record<string, number>>(() =>
@@ -347,6 +359,9 @@ export function LessonLearningView({
   }, [activeRef]);
 
   const advanceAfterBeat = useCallback(() => {
+    startFractionRef.current = 0;
+    pausedFractionRef.current = 0;
+
     if (safeBeatIdx + 1 < activeScene.beats.length) {
       setBeatIdx(safeBeatIdx + 1);
       setVisualProgress(0);
@@ -358,8 +373,10 @@ export function LessonLearningView({
 
     if (activeScene.checkpoint && checkpointAnswers[safeSceneIdx] === undefined) {
       sfx.play('ui_click');
+      isPlayingRef.current = false;
       setIsPlaying(false);
       setVisualProgress(1);
+      pausedFractionRef.current = 1;
       setShowStageCheckpoint(true);
       return;
     }
@@ -374,6 +391,8 @@ export function LessonLearningView({
     }
 
     setVisualProgress(1);
+    pausedFractionRef.current = 1;
+    isPlayingRef.current = false;
     setIsPlaying(false);
   }, [
     safeBeatIdx,
@@ -422,14 +441,19 @@ export function LessonLearningView({
     settings.ttsSpeed,
   ]);
 
-  // Synchronized Voice Narration Engine (Gapless Web Audio + Exact Completion Signal)
+  // Synchronized Voice Narration Engine (True Pause/Resume + Exact Mid-Beat Seeking!)
+  // NOTE: `isPlaying` is intentionally NOT in the dependency array so pausing suspends
+  // the live AudioContext in-place instead of killing and restarting from 0%!
   useEffect(() => {
-    if (!isPlaying || !voiceEnabled || fallbackSilentBeat || showStageCheckpoint) {
+    if (!isPlayingRef.current || !voiceEnabled || fallbackSilentBeat || showStageCheckpoint) {
       return;
     }
 
     const runId = ++beatRunIdRef.current;
-    setVisualProgress(0);
+    const startFrac = Math.max(0, Math.min(0.98, startFractionRef.current));
+    startFractionRef.current = 0;
+    pausedFractionRef.current = startFrac;
+    setVisualProgress(startFrac);
 
     const script = activeBeat.narration || activeBeat.explanation;
     void speakNarration(
@@ -438,7 +462,6 @@ export function LessonLearningView({
       (completed) => {
         if (beatRunIdRef.current !== runId) return;
         if (completed === false) {
-          // Genuine runtime TTS unavailability — fall back smoothly to silent visual clock
           setFallbackSilentBeat(true);
           return;
         }
@@ -447,6 +470,7 @@ export function LessonLearningView({
       {
         role: 'narrator',
         sourceId: beatSourceId,
+        startFraction: startFrac,
       },
     );
 
@@ -459,10 +483,10 @@ export function LessonLearningView({
     concept.id,
     safeSceneIdx,
     safeBeatIdx,
-    isPlaying,
     voiceEnabled,
     fallbackSilentBeat,
     showStageCheckpoint,
+    playTriggerSeq,
     settings.ttsProvider,
     settings.ttsVoiceId,
     settings.ttsSpeed,
@@ -480,10 +504,11 @@ export function LessonLearningView({
       (baseSec / Math.max(0.5, settings.ttsSpeed || 1)) * 1000,
     );
     let rafId = 0;
-    const startTime = performance.now() - visualProgress * durationMs;
+    const startTime = performance.now() - pausedFractionRef.current * durationMs;
 
     const tick = (now: number) => {
       const frac = Math.max(0, Math.min(1, (now - startTime) / durationMs));
+      pausedFractionRef.current = frac;
       setVisualProgress(frac);
       if (frac >= 1) {
         advanceAfterBeat();
@@ -502,14 +527,25 @@ export function LessonLearningView({
     showStageCheckpoint,
     safeSceneIdx,
     safeBeatIdx,
+    playTriggerSeq,
     settings.ttsSpeed,
     advanceAfterBeat,
   ]);
 
   const usingLiveAudio =
-    voiceEnabled && !fallbackSilentBeat && playback.activeSourceId === beatSourceId;
+    voiceEnabled &&
+    !fallbackSilentBeat &&
+    playback.activeSourceId === beatSourceId &&
+    playback.status !== 'idle';
 
-  const activeBeatProgress = usingLiveAudio ? (playback.progress ?? 0) : visualProgress;
+  const activeBeatProgress = usingLiveAudio ? (playback.progress ?? visualProgress) : visualProgress;
+
+  // Keep pausedFractionRef continuously synced with live progress
+  useEffect(() => {
+    if (usingLiveAudio && typeof playback.progress === 'number') {
+      pausedFractionRef.current = playback.progress;
+    }
+  }, [usingLiveAudio, playback.progress]);
 
   const activeCharIndex = useMemo(() => {
     const script = activeBeat.narration || activeBeat.explanation;
@@ -529,18 +565,38 @@ export function LessonLearningView({
     isPlaying,
   ]);
 
-  const jumpToBeat = useCallback(
-    (targetSceneIdx: number, targetBeatIdx: number, autoPlay = true) => {
+  const seekToBeat = useCallback(
+    (
+      targetSceneIdx: number,
+      targetBeatIdx: number,
+      beatFrac = 0,
+      autoPlay = true,
+      playClickSfx = true,
+    ) => {
+      const clampedFrac = Math.max(0, Math.min(0.98, beatFrac));
       stopSpeaking();
-      sfx.play('ui_click');
+      if (playClickSfx) sfx.play('ui_click');
       setShowStageCheckpoint(false);
+      startFractionRef.current = clampedFrac;
+      pausedFractionRef.current = clampedFrac;
+      setVisualProgress(clampedFrac);
       setSceneIdx(targetSceneIdx);
       setBeatIdx(targetBeatIdx);
-      setVisualProgress(0);
       setFallbackSilentBeat(false);
+      isPlayingRef.current = autoPlay;
       setIsPlaying(autoPlay);
+      if (autoPlay) {
+        setPlayTriggerSeq((n) => n + 1);
+      }
     },
     [],
+  );
+
+  const jumpToBeat = useCallback(
+    (targetSceneIdx: number, targetBeatIdx: number, autoPlay = true) => {
+      seekToBeat(targetSceneIdx, targetBeatIdx, 0, autoPlay, true);
+    },
+    [seekToBeat],
   );
 
   const handleTogglePlayPause = useCallback(() => {
@@ -549,19 +605,14 @@ export function LessonLearningView({
       setShowStageCheckpoint(false);
     }
 
-    if (
-      !isPlaying &&
-      voiceEnabled &&
-      !fallbackSilentBeat &&
-      playback.activeSourceId === beatSourceId &&
-      playback.status === 'paused'
-    ) {
-      resumeSpeaking();
-      setIsPlaying(true);
-      return;
-    }
+    if (isPlayingRef.current) {
+      // PAUSE in-place at the exact millisecond!
+      const exactFrac = usingLiveAudio
+        ? (playback.progress ?? pausedFractionRef.current)
+        : pausedFractionRef.current;
+      pausedFractionRef.current = exactFrac;
+      setVisualProgress(exactFrac);
 
-    if (isPlaying) {
       if (
         voiceEnabled &&
         !fallbackSilentBeat &&
@@ -570,25 +621,45 @@ export function LessonLearningView({
       ) {
         pauseSpeaking();
       } else {
+        // Still loading or muted: stop pending load cleanly so resume restarts from exactFrac
         stopSpeaking();
       }
+      isPlayingRef.current = false;
       setIsPlaying(false);
-    } else {
-      if (visualProgress >= 0.99) {
-        setVisualProgress(0);
-        setFallbackSilentBeat(false);
-      }
-      setIsPlaying(true);
+      return;
     }
+
+    // UNPAUSE / RESUME from the exact paused millisecond!
+    const resumeFrac = pausedFractionRef.current >= 0.99 ? 0 : pausedFractionRef.current;
+    isPlayingRef.current = true;
+    setIsPlaying(true);
+
+    if (
+      voiceEnabled &&
+      !fallbackSilentBeat &&
+      playback.activeSourceId === beatSourceId &&
+      playback.status === 'paused' &&
+      resumeFrac > 0
+    ) {
+      resumeSpeaking();
+      return;
+    }
+
+    // Otherwise start audio/visual playback directly from `resumeFrac`!
+    startFractionRef.current = resumeFrac;
+    pausedFractionRef.current = resumeFrac;
+    setVisualProgress(resumeFrac);
+    setFallbackSilentBeat(false);
+    setPlayTriggerSeq((n) => n + 1);
   }, [
-    isPlaying,
+    usingLiveAudio,
     voiceEnabled,
     fallbackSilentBeat,
     playback.activeSourceId,
     playback.status,
+    playback.progress,
     beatSourceId,
     showStageCheckpoint,
-    visualProgress,
   ]);
 
   const handlePrevBeat = useCallback(() => {
@@ -940,47 +1011,132 @@ export function LessonLearningView({
 
         {/* Clean Video Scrubber & Single-Row Transport Bar */}
         <footer className="px-4 py-2.5 bg-white border-t border-[#E2E8F0] shrink-0 space-y-2">
-          {/* Segmented Chapter Scrubber */}
-          <div
-            className="flex items-center gap-1 h-4"
-            role="group"
-            aria-label="Video timeline scrubber"
-          >
-            {flatBeats.items.map((item, globalIdx) => {
-              const isPast = globalIdx < currentGlobalBeatIdx;
-              const isCurrent = globalIdx === currentGlobalBeatIdx;
-              const fillPct = isPast
-                ? 100
-                : isCurrent
-                  ? Math.max(3, Math.min(100, activeBeatProgress * 100))
-                  : 0;
+          {/* Continuous Click-and-Drag Video Scrubber Bar (Seek to any exact point!) */}
+          {(() => {
+            const overallPct = Math.max(
+              0,
+              Math.min(100, (elapsedSec / flatBeats.totalSec) * 100),
+            );
 
-              return (
-                <button
-                  key={`${item.sceneIdx}-${item.beatIdx}`}
-                  type="button"
-                  style={{ flexGrow: Math.max(1, item.durationSec) }}
-                  onClick={() => jumpToBeat(item.sceneIdx, item.beatIdx, true)}
-                  title={`${item.sceneTitle} — ${item.beatLabel}`}
-                  className={`group h-4 flex items-center cursor-pointer ${
-                    item.isFirstInScene ? 'ml-1.5' : ''
-                  }`}
-                >
-                  <div className="w-full h-1.5 group-hover:h-2.5 rounded-full bg-[#E2E8F0] overflow-hidden transition-all">
-                    <div
-                      className={`h-full rounded-full ${
-                        isCurrent ? 'bg-[#2563EB]' : 'bg-[#60A5FA]'
-                      }`}
-                      style={{
-                        width: `${fillPct}%`,
-                        transition: isCurrent ? 'none' : 'width 180ms ease',
-                      }}
-                    />
-                  </div>
-                </button>
+            const resolvePointAtClientX = (clientX: number) => {
+              const el = scrubberRef.current;
+              if (!el || flatBeats.items.length === 0) return null;
+              const rect = el.getBoundingClientRect();
+              const ratio = Math.max(0, Math.min(0.998, (clientX - rect.left) / Math.max(1, rect.width)));
+              const targetSec = ratio * flatBeats.totalSec;
+              let found = flatBeats.items[flatBeats.items.length - 1];
+              for (const item of flatBeats.items) {
+                if (targetSec < item.startSec + item.durationSec) {
+                  found = item;
+                  break;
+                }
+              }
+              const beatFrac = Math.max(
+                0,
+                Math.min(0.98, (targetSec - found.startSec) / Math.max(0.1, found.durationSec)),
               );
-            })}
-          </div>
+              return {
+                pct: ratio * 100,
+                timeSec: targetSec,
+                item: found,
+                beatFrac,
+              };
+            };
+
+            return (
+              <div
+                ref={scrubberRef}
+                role="slider"
+                tabIndex={0}
+                aria-label="Seek video position"
+                aria-valuemin={0}
+                aria-valuemax={Math.round(flatBeats.totalSec)}
+                aria-valuenow={Math.round(elapsedSec)}
+                onPointerDown={(e) => {
+                  const hit = resolvePointAtClientX(e.clientX);
+                  if (!hit) return;
+                  scrubbingRef.current = true;
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  seekToBeat(
+                    hit.item.sceneIdx,
+                    hit.item.beatIdx,
+                    hit.beatFrac,
+                    isPlayingRef.current,
+                    true,
+                  );
+                }}
+                onPointerMove={(e) => {
+                  const hit = resolvePointAtClientX(e.clientX);
+                  if (!hit) return;
+                  setHoverScrub({
+                    pct: hit.pct,
+                    timeSec: hit.timeSec,
+                    label: hit.item.beatLabel,
+                  });
+                  if (scrubbingRef.current) {
+                    seekToBeat(
+                      hit.item.sceneIdx,
+                      hit.item.beatIdx,
+                      hit.beatFrac,
+                      isPlayingRef.current,
+                      false,
+                    );
+                  }
+                }}
+                onPointerUp={(e) => {
+                  if (scrubbingRef.current) {
+                    scrubbingRef.current = false;
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                }}
+                onPointerLeave={() => {
+                  if (!scrubbingRef.current) setHoverScrub(null);
+                }}
+                className="group relative h-5 flex items-center cursor-pointer select-none"
+              >
+                {/* Hover Timestamp & Segment Preview Tooltip */}
+                {hoverScrub && (
+                  <div
+                    className="pointer-events-none absolute -top-7 -translate-x-1/2 px-2 py-0.5 rounded bg-[#0F172A] text-white text-[10.5px] font-mono-tabular whitespace-nowrap shadow-sm z-20"
+                    style={{ left: `${Math.max(8, Math.min(92, hoverScrub.pct))}%` }}
+                  >
+                    {formatClock(hoverScrub.timeSec)} · {hoverScrub.label}
+                  </div>
+                )}
+
+                {/* Track */}
+                <div className="relative w-full h-1.5 group-hover:h-2.5 bg-[#E2E8F0] rounded-full overflow-hidden transition-all">
+                  {/* Live Cobalt Progress Fill */}
+                  <div
+                    className="h-full bg-[#2563EB] rounded-full"
+                    style={{ width: `${overallPct}%` }}
+                  />
+
+                  {/* Subtle Beat / Chapter Divider Notches */}
+                  {flatBeats.items.slice(1).map((item) => {
+                    const leftPct = (item.startSec / flatBeats.totalSec) * 100;
+                    return (
+                      <div
+                        key={`notch-${item.sceneIdx}-${item.beatIdx}`}
+                        className={`absolute top-0 bottom-0 pointer-events-none ${
+                          item.isFirstInScene
+                            ? 'w-[2.5px] bg-white'
+                            : 'w-[1.5px] bg-white/80'
+                        }`}
+                        style={{ left: `${leftPct}%` }}
+                      />
+                    );
+                  })}
+                </div>
+
+                {/* Crisp Cobalt Playhead Thumb */}
+                <div
+                  className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3 h-3 rounded-full bg-[#2563EB] ring-2 ring-white shadow-sm opacity-90 group-hover:scale-125 transition-transform"
+                  style={{ left: `${overallPct}%` }}
+                />
+              </div>
+            );
+          })()}
 
           {/* Intuitive Video Transport Controls */}
           <div className="flex items-center justify-between gap-2 flex-nowrap">
@@ -1219,7 +1375,13 @@ export function LessonLearningView({
                             key={b.id}
                             ref={isActiveBeat ? activeTranscriptRef : undefined}
                             type="button"
-                            onClick={() => jumpToBeat(sI, bI, true)}
+                            onClick={() => {
+                              if (isActiveBeat) {
+                                handleTogglePlayPause();
+                              } else {
+                                seekToBeat(sI, bI, 0, true, true);
+                              }
+                            }}
                             className={`w-full text-left px-3 py-2 rounded-md transition-colors cursor-pointer select-text ${
                               isActiveBeat
                                 ? 'bg-[#F8FAFC] border-l-2 border-[#2563EB]'

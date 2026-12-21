@@ -127,6 +127,8 @@ interface StudentChatPaneProps {
   onSendReply: (text: string) => Promise<boolean>;
   onAdvanceStep: () => Promise<void>;
   onLoadWhiteboardSnapshot: (msg: SessionMessageDto) => void;
+  draft?: string;
+  onDraftChange?: (next: string) => void;
   headerBadge?: string;
   headerExtra?: ReactNode;
   canAdvance?: boolean;
@@ -155,6 +157,8 @@ export function StudentChatPane({
   onSendReply,
   onAdvanceStep,
   onLoadWhiteboardSnapshot,
+  draft: controlledDraft,
+  onDraftChange,
   headerBadge,
   headerExtra,
   canAdvance,
@@ -166,7 +170,16 @@ export function StudentChatPane({
 }: StudentChatPaneProps) {
   const showAdvance = canAdvance ?? conceptMastered;
   const resolvedNextLabel = nextStepLabel ?? (isFinalStep ? 'Complete Lesson' : 'Next Step');
-  const [draft, setDraft] = useState('');
+  const [localDraft, setLocalDraft] = useState('');
+  const draft = controlledDraft !== undefined ? controlledDraft : localDraft;
+  const setDraft = (updater: string | ((prev: string) => string)) => {
+    const nextValue = typeof updater === 'function' ? updater(draft) : updater;
+    if (onDraftChange) {
+      onDraftChange(nextValue);
+    } else {
+      setLocalDraft(nextValue);
+    }
+  };
   const [inspectedMsgId, setInspectedMsgId] = useState<string | null>(null);
   const [playback, setPlayback] = useState<VoicePlaybackState>({
     activeSourceId: null,
@@ -190,14 +203,17 @@ export function StudentChatPane({
       ? Math.max(0, Math.min(100, (secondsLeft / stage.durationSec) * 100))
       : 100;
 
+  const canSubmit = (draft.trim().length > 0 || boardEdited) && !sending;
+
   const handleSubmit = async (e?: FormEvent) => {
     e?.preventDefault();
     const trimmed = draft.trim();
-    if (!trimmed || sending) return;
+    if ((!trimmed && !boardEdited) || sending) return;
+    const previousDraft = draft;
     setDraft('');
     const ok = await onSendReply(trimmed);
     if (!ok) {
-      setDraft(trimmed);
+      setDraft(previousDraft);
     }
   };
 
@@ -332,14 +348,14 @@ export function StudentChatPane({
                   style={{ borderColor: ratingSpec.hex }}
                   className={`px-3.5 py-2.5 border-2 text-[13px] leading-[1.5] select-text ${NORDIC.bubbleRadiusUser} ${NORDIC.userBubbleBg}`}
                 >
-                  <div>{msg.content}</div>
+                  {msg.content.trim().length > 0 && <div>{msg.content}</div>}
 
                   {/* Clickable Whiteboard Snapshot Thumbnail (loads strokes back onto whiteboard!) */}
                   {msg.hasWhiteboard && msg.whiteboardPreviewDataUrl ? (
                     <button
                       type="button"
                       onClick={() => onLoadWhiteboardSnapshot(msg)}
-                      className="mt-2 block group text-left rounded-md overflow-hidden border border-[#CBD5E1] hover:border-[#2563EB] transition-colors bg-white cursor-pointer select-none"
+                      className={`${msg.content.trim().length > 0 ? 'mt-2 ' : ''}block group text-left rounded-md overflow-hidden border border-[#CBD5E1] hover:border-[#2563EB] transition-colors bg-white cursor-pointer select-none`}
                       title="Click to load this drawing back onto your Whiteboard"
                     >
                       <img
@@ -356,7 +372,7 @@ export function StudentChatPane({
                       </div>
                     </button>
                   ) : msg.hasWhiteboard ? (
-                    <div className="mt-1.5 flex items-center gap-1 text-[10px] font-medium text-[#2563EB]">
+                    <div className={`${msg.content.trim().length > 0 ? 'mt-1.5 ' : ''}flex items-center gap-1 text-[10px] font-medium text-[#2563EB]`}>
                       <PenTool className="w-3 h-3" />
                       <span>Whiteboard snapshot included</span>
                     </div>
@@ -529,9 +545,9 @@ export function StudentChatPane({
         {pendingUserMessage && (
           <div className="flex flex-col items-end">
             <div className="max-w-[84%] px-3.5 py-2.5 border-2 border-[#CBD5E1] text-[13px] leading-[1.5] bg-white text-[#0F172A] rounded-[12px] rounded-tr-[4px] select-text">
-              <div>{pendingUserMessage.text}</div>
+              {pendingUserMessage.text.trim().length > 0 && <div>{pendingUserMessage.text}</div>}
               {pendingUserMessage.whiteboardPreviewDataUrl && (
-                <div className="mt-2 rounded-md overflow-hidden border border-[#E2E8F0] bg-white">
+                <div className={`${pendingUserMessage.text.trim().length > 0 ? 'mt-2 ' : ''}rounded-md overflow-hidden border border-[#E2E8F0] bg-white`}>
                   <img
                     src={pendingUserMessage.whiteboardPreviewDataUrl}
                     alt="Attached whiteboard"
@@ -651,7 +667,11 @@ export function StudentChatPane({
           {boardEdited && (
             <div className="px-3 pt-1.5 flex items-center gap-1.5 text-[11px] text-[#2563EB] select-none">
               <PenTool className="w-3 h-3" />
-              <span>Whiteboard edits automatically attached</span>
+              <span>
+                {draft.trim()
+                  ? 'Whiteboard edits automatically attached'
+                  : 'Whiteboard ready — submit directly or add text below'}
+              </span>
             </div>
           )}
 
@@ -691,10 +711,11 @@ export function StudentChatPane({
 
               <button
                 type="submit"
-                disabled={!draft.trim() || sending}
+                disabled={!canSubmit}
+                title={!draft.trim() && boardEdited ? 'Submit whiteboard drawing' : 'Send explanation'}
                 className={`h-8 px-3.5 inline-flex items-center gap-1.5 text-[12px] font-semibold disabled:opacity-40 cursor-pointer ${NORDIC.primaryBtn}`}
               >
-                <span>Send</span>
+                <span>{!draft.trim() && boardEdited ? 'Send Board' : 'Send'}</span>
                 <SendHorizontal className="w-3.5 h-3.5" />
               </button>
             </div>

@@ -89,6 +89,7 @@ export function ConsolidationView({
 
   // Dual-Agent Teaching Arena Swap Focus + Whiteboard state (1:1 with LessonRunnerView)
   const [swappedFocus, setSwappedFocus] = useState(false);
+  const [studentDraft, setStudentDraft] = useState('');
   const [strokes, setStrokes] = useState<WhiteboardStroke[]>([]);
   const [boardNotice, setBoardNotice] = useState<string | null>(null);
   const whiteboardRef = useRef<WhiteboardHandle | null>(null);
@@ -163,6 +164,7 @@ export function ConsolidationView({
         setSession(created);
         setInArena(true);
         setSwappedFocus(false);
+        setStudentDraft('');
         setStrokes([]);
         setPendingStudentMsg(null);
         setPendingMentorText(null);
@@ -207,6 +209,7 @@ export function ConsolidationView({
     setTimerStage(activeItem.timerStage);
     setSecondsLeft(activeItem.timerSecondsLeft);
     setStrokes([]);
+    setStudentDraft('');
     setPendingStudentMsg(null);
     setPendingMentorText(null);
     setBoardNotice(null);
@@ -347,6 +350,7 @@ export function ConsolidationView({
     if (!session || !activeItem) return false;
     const snapshotPng = whiteboardRef.current?.exportSnapshotPngBase64() ?? null;
     const strokesJson = whiteboardRef.current?.exportStrokesJson() ?? null;
+    if (!text.trim() && !snapshotPng) return false;
     const availableGems = showGemTimer ? TIMER_STAGES[timerStage].gems : 0;
 
     setPendingStudentMsg({ text, whiteboardPreviewDataUrl: snapshotPng });
@@ -472,6 +476,7 @@ export function ConsolidationView({
     setSession(null);
     setInArena(false);
     setStrokes([]);
+    setStudentDraft('');
     setPendingStudentMsg(null);
     setPendingMentorText(null);
     await loadQueue();
@@ -608,6 +613,8 @@ export function ConsolidationView({
         onSendReply={handleSubmitAnswer}
         onAdvanceStep={handleAdvanceItem}
         onLoadWhiteboardSnapshot={handleLoadWhiteboardSnapshot}
+        draft={studentDraft}
+        onDraftChange={setStudentDraft}
       />
     );
 
