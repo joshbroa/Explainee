@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowLeftRight,
   ArrowRight,
   Check,
   CheckCircle2,
@@ -92,23 +93,22 @@ export function PracticeView({
   const [questionCount, setQuestionCount] = useState<number>(5);
   const [startingPaper, setStartingPaper] = useState(false);
 
-  // Active exam paper state (zero chat, single Submit Paper button)
+  // Active exam paper state (zero chat, single Submit Paper on dedicated final Review & Submit tab)
   const [paper, setPaper] = useState<PracticePaperSessionView | null>(null);
-  const [activeIdx, setActiveIdx] = useState(0);
+  const [activeTab, setActiveTab] = useState<number | 'submit'>(0);
   const [drafts, setDrafts] = useState<QuestionDraftState[]>([]);
   const [totalElapsed, setTotalElapsed] = useState(0);
   const [reachedOvertime, setReachedOvertime] = useState(false);
-  const [boardExpanded, setBoardExpanded] = useState(false);
+  const [swappedFocus, setSwappedFocus] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
   const [confirmExitOpen, setConfirmExitOpen] = useState(false);
 
   // Silent 0:00 snapshot stored in ref so capturing it causes zero UI interruption
   const snapshotRef = useRef<FrozenSnapshotEntry[] | null>(null);
   const draftsRef = useRef<QuestionDraftState[]>([]);
   draftsRef.current = drafts;
-  const activeIdxRef = useRef<number>(0);
-  activeIdxRef.current = activeIdx;
+  const activeTabRef = useRef<number | 'submit'>(0);
+  activeTabRef.current = activeTab;
   const whiteboardRef = useRef<WhiteboardHandle | null>(null);
 
   // Post-mortem review state
@@ -164,16 +164,32 @@ export function PracticeView({
         return next;
       });
 
-      const currentIdx = activeIdxRef.current;
-      setDrafts((prev) =>
-        prev.map((d, i) =>
-          i === currentIdx ? { ...d, elapsedSeconds: d.elapsedSeconds + 1 } : d,
-        ),
-      );
+      const currentTab = activeTabRef.current;
+      if (typeof currentTab === 'number') {
+        setDrafts((prev) =>
+          prev.map((d, i) =>
+            i === currentTab ? { ...d, elapsedSeconds: d.elapsedSeconds + 1 } : d,
+          ),
+        );
+      }
     }, 1000);
 
     return () => window.clearInterval(id);
   }, [mode, paper, submitting]);
+
+  // Alt+W swaps Answer Sheet and Whiteboard focus (1:1 with Teaching & Consolidation Arena)
+  useEffect(() => {
+    if (mode !== 'paper' || typeof activeTab !== 'number') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'w') {
+        e.preventDefault();
+        sfx.play('ui_click');
+        setSwappedFocus((s) => !s);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mode, activeTab]);
 
   const handleStartPaper = async () => {
     if (!pool || pool.totalEligible === 0 || startingPaper) return;
@@ -188,11 +204,10 @@ export function PracticeView({
       });
       snapshotRef.current = null;
       setPaper(session);
-      setActiveIdx(0);
+      setActiveTab(0);
       setTotalElapsed(0);
       setReachedOvertime(false);
-      setBoardExpanded(false);
-      setConfirmSubmitOpen(false);
+      setSwappedFocus(false);
       setConfirmExitOpen(false);
       setDrafts(
         session.questions.map(() => ({
@@ -213,7 +228,6 @@ export function PracticeView({
 
   const handleSubmitPaper = async () => {
     if (!paper || submitting) return;
-    setConfirmSubmitOpen(false);
     setSubmitting(true);
     setErrorBanner(null);
     try {
@@ -314,7 +328,8 @@ export function PracticeView({
   // Update active question's whiteboard strokes cleanly
   const setActiveStrokes: React.Dispatch<React.SetStateAction<WhiteboardStroke[]>> =
     useCallback((updater) => {
-      const idx = activeIdxRef.current;
+      const idx = activeTabRef.current;
+      if (typeof idx !== 'number') return;
       setDrafts((prev) =>
         prev.map((d, i) => {
           if (i !== idx) return d;
@@ -326,9 +341,11 @@ export function PracticeView({
     }, []);
 
   // ============================================================================
-  // MODE 2: EXAM PAPER WORKSPACE (ONE TEXTBOX + ONE WHITEBOARD, SINGLE SUBMIT)
+  // MODE 2: EXAM PAPER WORKSPACE (SWAP-FOCUS ANSWER/WHITEBOARD + FINAL SUBMIT TAB)
   // ============================================================================
   if (mode === 'paper' && paper) {
+    const isSubmitTab = activeTab === 'submit';
+    const activeIdx = typeof activeTab === 'number' ? activeTab : 0;
     const activeQ = paper.questions[activeIdx];
     const activeDraft = drafts[activeIdx] ?? {
       text: '',
@@ -347,7 +364,159 @@ export function PracticeView({
     const answeredCount = drafts.filter(
       (d) => d.text.trim().length > 0 || d.strokes.length > 0,
     ).length;
+    const flaggedCount = drafts.filter((d) => d.flagged).length;
     const unansweredCount = paper.questions.length - answeredCount;
+
+    const answerPane = (isPrimary: boolean) => (
+      <section className="h-full w-full min-w-0 min-h-0 bg-white flex flex-col overflow-hidden">
+        <div className="px-4 py-3 bg-[#F8FAFC] border-b border-[#E2E8F0] shrink-0 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-[11px] font-mono-tabular font-bold px-2 py-0.5 rounded bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D4ED8] whitespace-nowrap shrink-0">
+                {isPrimary
+                  ? `Question ${activeIdx + 1} of ${paper.questions.length}`
+                  : `Q${activeIdx + 1}/${paper.questions.length}`}
+              </span>
+              <span className="text-[11px] font-mono-tabular font-semibold text-[#475569] whitespace-nowrap shrink-0">
+                {activeQ.marks} {activeQ.marks === 1 ? 'mark' : 'marks'}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {!isPrimary && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    sfx.play('ui_click');
+                    setSwappedFocus(false);
+                  }}
+                  className={`h-7 px-2 inline-flex items-center gap-1 text-[11.5px] font-medium whitespace-nowrap shrink-0 cursor-pointer ${NORDIC.ghostBtn}`}
+                  title="Swap Answer Sheet back to primary focus (Alt+W)"
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
+                  <span>Expand Answer</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  sfx.play('ui_click');
+                  setDrafts((prev) =>
+                    prev.map((d, i) =>
+                      i === activeIdx ? { ...d, flagged: !d.flagged } : d,
+                    ),
+                  );
+                }}
+                className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  activeDraft.flagged
+                    ? 'bg-[#FFFBEB] border-[#FCD34D] text-[#B45309]'
+                    : 'bg-white border-[#CBD5E1] text-[#64748B] hover:text-[#0F172A]'
+                }`}
+              >
+                <Flag className="w-3 h-3 shrink-0" />
+                <span>{activeDraft.flagged ? 'Flagged' : 'Flag'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="text-[11px] text-[#64748B] truncate">
+            {activeQ.courseTitle}
+            {activeQ.topicTitle ? ` · ${activeQ.topicTitle}` : ''} ·{' '}
+            {activeQ.lessonTitle}
+          </div>
+
+          <div className="text-[14px] font-medium text-[#0F172A] leading-relaxed select-text pt-0.5">
+            <MathText text={activeQ.prompt} />
+          </div>
+        </div>
+
+        {/* Single Exam Answer Textbox */}
+        <div className="flex-1 min-h-0 flex flex-col p-4 gap-2">
+          <div className="flex items-center justify-between text-[11px] text-[#64748B]">
+            <span className="font-semibold text-[#475569]">
+              Written Answer (optional if answering on Whiteboard)
+            </span>
+            <span className="font-mono-tabular">
+              {activeDraft.strokes.length > 0
+                ? `Whiteboard active (${activeDraft.strokes.length} strokes)`
+                : 'Whiteboard blank'}
+            </span>
+          </div>
+          <textarea
+            value={activeDraft.text}
+            onChange={(e) => {
+              const val = e.target.value;
+              setDrafts((prev) =>
+                prev.map((d, i) => (i === activeIdx ? { ...d, text: val } : d)),
+              );
+            }}
+            placeholder="Write your full exam answer clearly here, or show derivations and diagrams on the Whiteboard..."
+            className="flex-1 min-h-0 w-full p-3.5 bg-[#F8FAFC] border border-[#CBD5E1] focus:border-[#2563EB] focus:bg-white rounded-lg text-[13.5px] text-[#0F172A] leading-relaxed resize-none focus:outline-none transition-colors"
+          />
+        </div>
+
+        {/* Footer Navigation (Previous / Next -> Review & Submit — ZERO per-question submit) */}
+        <footer className="h-12 px-4 bg-[#F8FAFC] border-t border-[#E2E8F0] flex items-center justify-between shrink-0">
+          <button
+            type="button"
+            disabled={activeIdx === 0}
+            onClick={() => {
+              sfx.play('ui_click');
+              setActiveTab(Math.max(0, activeIdx - 1));
+            }}
+            className={`h-8 px-3 inline-flex items-center gap-1 text-[12px] font-medium cursor-pointer disabled:opacity-40 ${NORDIC.secondaryBtn}`}
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Previous</span>
+          </button>
+
+          <span className="text-[11.5px] font-mono-tabular text-[#64748B]">
+            {answeredCount}/{paper.questions.length} answered
+          </span>
+
+          {activeIdx >= paper.questions.length - 1 ? (
+            <button
+              type="button"
+              onClick={() => {
+                sfx.play('nav_switch');
+                setActiveTab('submit');
+              }}
+              className={`h-8 px-3 inline-flex items-center gap-1 text-[12px] font-semibold cursor-pointer ${NORDIC.primaryBtn}`}
+            >
+              <span>Review &amp; Submit</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                sfx.play('ui_click');
+                setActiveTab(activeIdx + 1);
+              }}
+              className={`h-8 px-3 inline-flex items-center gap-1 text-[12px] font-medium cursor-pointer ${NORDIC.secondaryBtn}`}
+            >
+              <span>Next</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </footer>
+      </section>
+    );
+
+    const whiteboardPane = (isPrimary: boolean) => (
+      <WhiteboardPane
+        ref={whiteboardRef}
+        conceptLabel={`Q${activeIdx + 1}`}
+        isPrimary={isPrimary}
+        onSwapFocus={() => setSwappedFocus((s) => !s)}
+        strokes={activeDraft.strokes}
+        setStrokes={setActiveStrokes}
+        statusNotice={
+          reachedOvertime
+            ? 'Overtime — 0:00 board snapshot preserved'
+            : null
+        }
+      />
+    );
 
     return (
       <div className="relative flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden bg-[#F4F6F9]">
@@ -364,7 +533,7 @@ export function PracticeView({
           </div>
         )}
 
-        {/* Paper Header Bar: Numbered Question Strip + Exam Countdown + Single Submit Paper */}
+        {/* Paper Header Bar: Q1..QN Tabs + Final Review & Submit Tab + Exam Countdown + Exit */}
         <header className="h-12 px-4 bg-white border-b border-[#E2E8F0] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto">
             {paper.questions.map((q, idx) => {
@@ -372,16 +541,16 @@ export function PracticeView({
               const isAnswered = Boolean(
                 d && (d.text.trim().length > 0 || d.strokes.length > 0),
               );
-              const isCurrent = idx === activeIdx;
+              const isCurrent = activeTab === idx;
               return (
                 <button
                   key={q.index}
                   type="button"
                   onClick={() => {
                     sfx.play('ui_click');
-                    setActiveIdx(idx);
+                    setActiveTab(idx);
                   }}
-                  className={`h-8 px-2.5 rounded-md border text-[12px] font-mono-tabular font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer ${
+                  className={`h-8 px-2.5 rounded-md border text-[12px] font-mono-tabular font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     isCurrent
                       ? 'bg-[#2563EB] border-[#2563EB] text-white'
                       : isAnswered
@@ -401,6 +570,25 @@ export function PracticeView({
                 </button>
               );
             })}
+
+            <span className="h-5 w-[1px] bg-[#CBD5E1] mx-1 shrink-0" />
+
+            <button
+              type="button"
+              onClick={() => {
+                sfx.play('nav_switch');
+                setActiveTab('submit');
+              }}
+              className={`h-8 px-3 rounded-md border text-[12px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                isSubmitTab
+                  ? 'bg-[#2563EB] border-[#2563EB] text-white'
+                  : 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A] hover:border-[#2563EB] hover:text-[#2563EB]'
+              }`}
+              title="Check answered status for all questions and submit the whole paper"
+            >
+              <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
+              <span>Review &amp; Submit</span>
+            </button>
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
@@ -417,7 +605,7 @@ export function PracticeView({
               }`}
               title={
                 reachedOvertime
-                  ? 'Target time reached — your 0:00 snapshot is locked in. Finish calmly and submit when ready.'
+                  ? 'Target time reached — your 0:00 snapshot is locked in. Finish calmly and submit on the Review & Submit tab.'
                   : 'Exam target countdown. When this reaches 00:00, a silent snapshot is recorded and you may continue in overtime.'
               }
             >
@@ -446,195 +634,181 @@ export function PracticeView({
             >
               Exit
             </button>
-
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={() => {
-                if (unansweredCount > 0) {
-                  setConfirmSubmitOpen(true);
-                } else {
-                  void handleSubmitPaper();
-                }
-              }}
-              className={`h-8 px-3.5 inline-flex items-center gap-1.5 text-[12px] font-semibold cursor-pointer disabled:opacity-50 ${NORDIC.primaryBtn}`}
-            >
-              <Send className="w-3.5 h-3.5" />
-              <span>Submit Paper</span>
-            </button>
           </div>
         </header>
 
-        {/* Split Exam Workspace: Answer Sheet (Left) + Whiteboard (Right) */}
-        <div className="flex-1 min-h-0 w-full flex gap-[1px] bg-[#E2E8F0] overflow-hidden">
-          {/* Left: Question Prompt + Single Answer Textbox (NO chat, NO per-question submit) */}
-          <section
-            className={`${
-              boardExpanded ? 'w-[30%]' : 'w-[44%]'
-            } h-full min-w-0 bg-white flex flex-col overflow-hidden transition-[width] duration-150`}
-          >
-            <div className="px-5 py-3.5 bg-[#F8FAFC] border-b border-[#E2E8F0] shrink-0 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="text-[11px] font-mono-tabular font-bold px-2 py-0.5 rounded bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D4ED8] shrink-0">
-                    Question {activeIdx + 1} of {paper.questions.length}
-                  </span>
-                  <span className="text-[11px] font-mono-tabular font-semibold text-[#475569] shrink-0">
-                    {activeQ.marks} {activeQ.marks === 1 ? 'mark' : 'marks'}
-                  </span>
+        {/* Body: Either the Dedicated Review & Submit Page OR Swappable 60% / 40% Question+Whiteboard Workspace */}
+        {isSubmitTab ? (
+          <div className="flex-1 min-h-0 overflow-y-auto bg-white p-6">
+            <div className="max-w-3xl mx-auto space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="space-y-1">
+                  <h2 className="text-[16px] font-bold text-[#0F172A]">
+                    Review &amp; Submit Paper
+                  </h2>
+                  <p className="text-[12.5px] text-[#475569]">
+                    Check which questions have been answered before submitting the entire paper for blind grading. Click any question below to jump back and edit it.
+                  </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => {
                     sfx.play('ui_click');
-                    setDrafts((prev) =>
-                      prev.map((d, i) =>
-                        i === activeIdx ? { ...d, flagged: !d.flagged } : d,
-                      ),
-                    );
+                    setActiveTab(paper.questions.length - 1);
                   }}
-                  className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors ${
-                    activeDraft.flagged
-                      ? 'bg-[#FFFBEB] border-[#FCD34D] text-[#B45309]'
-                      : 'bg-white border-[#CBD5E1] text-[#64748B] hover:text-[#0F172A]'
-                  }`}
+                  className={`h-8 px-3 inline-flex items-center gap-1.5 text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer ${NORDIC.secondaryBtn}`}
                 >
-                  <Flag className="w-3 h-3" />
-                  <span>{activeDraft.flagged ? 'Flagged' : 'Flag'}</span>
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Back to Q{paper.questions.length}</span>
                 </button>
               </div>
 
-              <div className="text-[11px] text-[#64748B] truncate">
-                {activeQ.courseTitle}
-                {activeQ.topicTitle ? ` · ${activeQ.topicTitle}` : ''} ·{' '}
-                {activeQ.lessonTitle}
-              </div>
-
-              <div className="text-[14px] font-medium text-[#0F172A] leading-relaxed select-text pt-0.5">
-                <MathText text={activeQ.prompt} />
-              </div>
-            </div>
-
-            {/* Single Exam Answer Textbox */}
-            <div className="flex-1 min-h-0 flex flex-col p-4 gap-2">
-              <div className="flex items-center justify-between text-[11px] text-[#64748B]">
-                <span className="font-semibold text-[#475569]">
-                  Written Answer (optional if answering on Whiteboard)
-                </span>
-                <span className="font-mono-tabular">
-                  {activeDraft.strokes.length > 0
-                    ? `Whiteboard active (${activeDraft.strokes.length} strokes)`
-                    : 'Whiteboard blank'}
-                </span>
-              </div>
-              <textarea
-                value={activeDraft.text}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setDrafts((prev) =>
-                    prev.map((d, i) => (i === activeIdx ? { ...d, text: val } : d)),
-                  );
-                }}
-                placeholder="Write your full exam answer clearly here, or show derivations and diagrams on the Whiteboard to the right..."
-                className="flex-1 min-h-0 w-full p-3.5 bg-[#F8FAFC] border border-[#CBD5E1] focus:border-[#2563EB] focus:bg-white rounded-lg text-[13.5px] text-[#0F172A] leading-relaxed resize-none focus:outline-none transition-colors"
-              />
-            </div>
-
-            {/* Footer Navigation (Previous / Next only — NO per-question submit) */}
-            <footer className="h-12 px-4 bg-[#F8FAFC] border-t border-[#E2E8F0] flex items-center justify-between shrink-0">
-              <button
-                type="button"
-                disabled={activeIdx === 0}
-                onClick={() => {
-                  sfx.play('ui_click');
-                  setActiveIdx((i) => Math.max(0, i - 1));
-                }}
-                className={`h-8 px-3 inline-flex items-center gap-1 text-[12px] font-medium cursor-pointer disabled:opacity-40 ${NORDIC.secondaryBtn}`}
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Previous</span>
-              </button>
-
-              <span className="text-[11.5px] font-mono-tabular text-[#64748B]">
-                {answeredCount}/{paper.questions.length} answered
-              </span>
-
-              <button
-                type="button"
-                disabled={activeIdx >= paper.questions.length - 1}
-                onClick={() => {
-                  sfx.play('ui_click');
-                  setActiveIdx((i) => Math.min(paper.questions.length - 1, i + 1));
-                }}
-                className={`h-8 px-3 inline-flex items-center gap-1 text-[12px] font-medium cursor-pointer disabled:opacity-40 ${NORDIC.secondaryBtn}`}
-              >
-                <span>Next</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </footer>
-          </section>
-
-          {/* Right: Dedicated Interactive Whiteboard for Active Question */}
-          <section className="flex-1 h-full min-w-0 min-h-0 flex flex-col">
-            <WhiteboardPane
-              ref={whiteboardRef}
-              conceptLabel={`Q${activeIdx + 1}`}
-              isPrimary={boardExpanded}
-              onSwapFocus={() => setBoardExpanded((b) => !b)}
-              strokes={activeDraft.strokes}
-              setStrokes={setActiveStrokes}
-              statusNotice={
-                reachedOvertime
-                  ? 'Overtime — 0:00 board snapshot preserved'
-                  : null
-              }
-            />
-          </section>
-        </div>
-
-        {/* Confirm Submit Modal (only if unanswered questions remain) */}
-        {confirmSubmitOpen && (
-          <div
-            className="fixed inset-0 z-50 bg-[#0F172A]/35 backdrop-blur-[1px] flex items-center justify-center p-6"
-            onClick={() => setConfirmSubmitOpen(false)}
-          >
-            <div
-              className="w-full max-w-md bg-white border border-[#CBD5E1] rounded-xl shadow-xl p-5 space-y-4"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-start gap-3">
-                <AlertTriangle className="w-5 h-5 text-[#D97706] shrink-0 mt-0.5" />
-                <div className="space-y-1">
-                  <h3 className="text-[14px] font-bold text-[#0F172A]">
-                    Submit Practice Paper?
-                  </h3>
-                  <p className="text-[12.5px] text-[#475569] leading-relaxed">
-                    You still have{' '}
-                    <span className="font-semibold text-[#0F172A]">
-                      {unansweredCount}{' '}
-                      {unansweredCount === 1 ? 'question' : 'questions'}
-                    </span>{' '}
-                    with no written answer or whiteboard strokes. Submit everything for
-                    blind grading and review now?
-                  </p>
+              {/* Paper Completion Summary Strip */}
+              <div className="grid grid-cols-3 border border-[#E2E8F0] rounded-lg divide-x divide-[#E2E8F0] bg-[#F8FAFC]">
+                <div className="p-3.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
+                    Answered
+                  </div>
+                  <div className="text-[18px] font-bold text-[#15803D] font-mono-tabular mt-0.5">
+                    {answeredCount}/{paper.questions.length}
+                  </div>
+                </div>
+                <div className="p-3.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
+                    Unanswered
+                  </div>
+                  <div
+                    className={`text-[18px] font-bold font-mono-tabular mt-0.5 ${
+                      unansweredCount > 0 ? 'text-[#CA3431]' : 'text-[#0F172A]'
+                    }`}
+                  >
+                    {unansweredCount}
+                  </div>
+                </div>
+                <div className="p-3.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
+                    Flagged for Review
+                  </div>
+                  <div
+                    className={`text-[18px] font-bold font-mono-tabular mt-0.5 ${
+                      flaggedCount > 0 ? 'text-[#D97706]' : 'text-[#0F172A]'
+                    }`}
+                  >
+                    {flaggedCount}
+                  </div>
                 </div>
               </div>
-              <div className="flex items-center justify-end gap-2">
+
+              {/* Per-Question Checklist */}
+              <div className="border border-[#E2E8F0] rounded-lg divide-y divide-[#E2E8F0] overflow-hidden">
+                {paper.questions.map((q, idx) => {
+                  const d = drafts[idx];
+                  const hasText = Boolean(d?.text.trim());
+                  const hasBoard = Boolean(d && d.strokes.length > 0);
+                  const isAnswered = hasText || hasBoard;
+
+                  return (
+                    <button
+                      key={q.index}
+                      type="button"
+                      onClick={() => {
+                        sfx.play('ui_click');
+                        setActiveTab(idx);
+                      }}
+                      className="w-full px-4 py-3 bg-white hover:bg-[#F8FAFC] transition-colors text-left flex items-center justify-between gap-4 cursor-pointer"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-[11px] font-mono-tabular font-bold px-1.5 py-0.5 rounded bg-[#F8FAFC] border border-[#CBD5E1] text-[#0F172A]">
+                            Q{idx + 1}
+                          </span>
+                          <span className="text-[13px] font-semibold text-[#0F172A] truncate">
+                            {q.conceptTitle}
+                          </span>
+                          <span className="text-[11px] font-mono-tabular text-[#64748B]">
+                            ({q.marks} {q.marks === 1 ? 'mark' : 'marks'})
+                          </span>
+                          {d?.flagged && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#FFFBEB] border border-[#FCD34D] text-[10.5px] font-semibold text-[#B45309]">
+                              <Flag className="w-2.5 h-2.5" />
+                              Flagged
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11.5px] text-[#64748B] truncate">
+                          {hasText
+                            ? d.text.trim()
+                            : hasBoard
+                              ? `Answered on Whiteboard (${d.strokes.length} strokes)`
+                              : 'No written answer or whiteboard strokes yet'}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3 shrink-0">
+                        <span className="text-[11px] font-mono-tabular text-[#64748B]">
+                          {formatClock(d?.elapsedSeconds ?? 0)}
+                        </span>
+                        {isAnswered ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#F0FDF4] border border-[#BBF7D0] text-[11px] font-semibold text-[#15803D]">
+                            <CheckCircle2 className="w-3 h-3" />
+                            Answered
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#FEF2F2] border border-[#FECACA] text-[11px] font-semibold text-[#CA3431]">
+                            <AlertTriangle className="w-3 h-3" />
+                            Unanswered
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {unansweredCount > 0 && (
+                <div className="px-4 py-3 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] flex items-center gap-2.5 text-[12px] text-[#92400E]">
+                  <AlertTriangle className="w-4 h-4 text-[#D97706] shrink-0" />
+                  <span>
+                    You still have{' '}
+                    <strong className="text-[#78350F]">
+                      {unansweredCount}{' '}
+                      {unansweredCount === 1 ? 'unanswered question' : 'unanswered questions'}
+                    </strong>
+                    . Click any row above to answer it, or submit the paper as-is below.
+                  </span>
+                </div>
+              )}
+
+              {/* THE ONLY SUBMIT BUTTON FOR THE ENTIRE PAPER */}
+              <div className="pt-2 flex items-center justify-between gap-4 border-t border-[#E2E8F0]">
+                <div className="text-[12px] text-[#64748B]">
+                  {reachedOvertime
+                    ? 'Your 0:00 snapshot and final overtime answers will be marked by two blind graders.'
+                    : 'All answers will be marked against the mark scheme and summarized by the Final Review Coach.'}
+                </div>
                 <button
                   type="button"
-                  onClick={() => setConfirmSubmitOpen(false)}
-                  className={`h-8 px-3.5 text-[12px] font-medium cursor-pointer ${NORDIC.secondaryBtn}`}
-                >
-                  Keep Working
-                </button>
-                <button
-                  type="button"
+                  disabled={submitting}
                   onClick={() => void handleSubmitPaper()}
-                  className={`h-8 px-3.5 text-[12px] font-semibold cursor-pointer ${NORDIC.primaryBtn}`}
+                  className={`h-10 px-5 inline-flex items-center gap-2 text-[13px] font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${NORDIC.primaryBtn}`}
                 >
-                  Submit Paper Now
+                  <Send className="w-4 h-4" />
+                  <span>
+                    Submit Whole Paper ({paper.questions.length}{' '}
+                    {paper.questions.length === 1 ? 'Question' : 'Questions'})
+                  </span>
                 </button>
               </div>
+            </div>
+          </div>
+        ) : (
+          /* Swappable 60% Primary / 40% Secondary Split — 1:1 with Teaching & Consolidation Arena */
+          <div className="flex-1 min-h-0 w-full flex gap-[1px] bg-[#E2E8F0] overflow-hidden">
+            <div className="w-[60%] h-full min-w-0 min-h-0 flex flex-col">
+              {swappedFocus ? whiteboardPane(true) : answerPane(true)}
+            </div>
+            <div className="w-[40%] h-full min-w-0 min-h-0 flex flex-col">
+              {swappedFocus ? answerPane(false) : whiteboardPane(false)}
             </div>
           </div>
         )}
