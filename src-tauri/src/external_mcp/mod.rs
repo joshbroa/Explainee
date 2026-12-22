@@ -68,7 +68,8 @@ pub struct DesktopAppActionResult {
 }
 
 /// Resolves the dedicated console stdio MCP binary (`explainee-mcp` / `explainee-mcp.exe`)
-/// located alongside the main Explainee executable (or inside `target/debug` during dev).
+/// located alongside the main Explainee executable (installed Tauri bundle, Tauri sidecar layout,
+/// macOS `.app/Contents/Resources`, or `target/debug` during dev).
 pub fn resolve_stdio_binary_path() -> (PathBuf, bool) {
     let bin_name = if cfg!(windows) {
         "explainee-mcp.exe"
@@ -78,15 +79,40 @@ pub fn resolve_stdio_binary_path() -> (PathBuf, bool) {
 
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
+            // 1. Standard sibling next to Explainee(.exe) — covers Tauri externalBin bundles and `target/debug`
             let sibling = dir.join(bin_name);
             if sibling.exists() {
                 return (sibling, true);
             }
-            // During `cargo test`, exe lives in `target/debug/deps/`
+            // 2. Target-triple-suffixed sidecar binary if run directly from a staging folder
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if !path.is_file() {
+                        continue;
+                    }
+                    let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                    let matches_prefix = name.starts_with("explainee-mcp-");
+                    let matches_ext = if cfg!(windows) {
+                        name.ends_with(".exe")
+                    } else {
+                        !name.ends_with(".d") && !name.ends_with(".pdb")
+                    };
+                    if matches_prefix && matches_ext {
+                        return (path, true);
+                    }
+                }
+            }
+            // 3. During `cargo test`, exe lives in `target/debug/deps/`
             if let Some(parent) = dir.parent() {
                 let up_sibling = parent.join(bin_name);
                 if up_sibling.exists() {
                     return (up_sibling, true);
+                }
+                // 4. macOS `.app/Contents/MacOS/Explainee` -> `../Resources/explainee-mcp`
+                let resources_bin = parent.join("Resources").join(bin_name);
+                if resources_bin.exists() {
+                    return (resources_bin, true);
                 }
             }
             return (sibling, false);

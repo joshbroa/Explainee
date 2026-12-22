@@ -354,6 +354,41 @@ pub struct ExternalMcpConfigRecord {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalSearchHit {
+    pub kind: String, // "course" | "topic" | "lesson" | "concept" | "asset"
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub course_id: String,
+    pub course_title: String,
+    pub lesson_id: Option<String>,
+    pub tags: Vec<String>,
+    pub snippet: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultBackupResult {
+    pub exported_path: String,
+    pub size_bytes: u64,
+    pub courses_count: i64,
+    pub lessons_count: i64,
+    pub concepts_count: i64,
+    pub assets_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultRestoreResult {
+    pub restored_courses: i64,
+    pub restored_lessons: i64,
+    pub restored_concepts: i64,
+    pub restored_assets: i64,
+    pub bootstrap: BootstrapState,
+}
+
 /// Progressive levelling curve: floor(100 * Level^1.35)
 pub fn xp_required_for_next_level(level: i64) -> i64 {
     let clamped = level.max(1) as f64;

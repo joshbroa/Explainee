@@ -1,5 +1,5 @@
 import { ReactNode, useEffect, useState } from 'react';
-import { ChevronRight, Flame, Gem, Zap } from 'lucide-react';
+import { ChevronRight, Flame, Gem, Search, Zap } from 'lucide-react';
 import { sfx } from '../../audio/sfx';
 import { NORDIC } from '../../theme/nordic';
 import { NavSectionId, UserProfile } from '../../types/domain';
@@ -11,6 +11,7 @@ interface TopHeaderProps {
   headerCenter?: ReactNode;
   profile: UserProfile;
   onNavigate: (section: NavSectionId) => void;
+  onOpenSearch?: () => void;
 }
 
 function formatBoostRemaining(expiresAt: string | null, nowMs: number): string | null {
@@ -29,6 +30,7 @@ export function TopHeader({
   headerCenter,
   profile,
   onNavigate,
+  onOpenSearch,
 }: TopHeaderProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -61,8 +63,26 @@ export function TopHeader({
         {headerCenter}
       </div>
 
-      {/* Right: Quiet unboxed gamification stats + 30px 2D vector avatar */}
+      {/* Right: Quiet unboxed search trigger + gamification stats + 30px 2D vector avatar */}
       <div className="flex items-center gap-4 shrink-0">
+        {onOpenSearch && (
+          <button
+            type="button"
+            onClick={() => {
+              sfx.play('ui_click');
+              onOpenSearch();
+            }}
+            className="h-7 px-2.5 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#F1F5F9] hover:border-[#CBD5E1] text-[11.5px] text-[#64748B] inline-flex items-center gap-2 transition-colors cursor-pointer"
+            title="Search courses, lessons, tags, concepts, and vault notes (Ctrl+K)"
+          >
+            <Search className="w-3.5 h-3.5 text-[#64748B]" />
+            <span className="hidden sm:inline">Search</span>
+            <kbd className="text-[10px] font-mono-tabular text-[#94A3B8] border border-[#CBD5E1] rounded px-1 bg-white">
+              Ctrl K
+            </kbd>
+          </button>
+        )}
+
         <div className="flex items-center gap-4 text-[12px] font-semibold font-mono-tabular">
           <button
             type="button"

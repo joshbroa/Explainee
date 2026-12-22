@@ -1,1 +1,8 @@
-Milestone 8 (v0.8.2): Consolidate External Authoring MCP into Single Unified `explainee` Tool with Multi-Step Batching & `$ref` Chaining (Eliminates Per-Tool Approval Spam in Claude Desktop)
+Milestone 9 (v0.9.0) — Production MCP Packaging, Ctrl+K Search, Tags, Full Vault Backup, Weak-Spot Log & Studio Scene Preview
+
+- Production `explainee-mcp` sidecar packaging: added `scripts/prepare-mcp-sidecar.mjs`, `src-tauri/tauri.bundle.conf.json` (`externalBin`), `npm run tauri:build`, gitignored `src-tauri/binaries/`, expanded `resolve_stdio_binary_path()` for installed Windows/macOS/Linux sidecars, and added a dismissible first-run setup notice when running in Demo AI mode.
+- Global Search (`Ctrl+K`) & Tag Filtering: added `global_search` across courses, topics, lessons, tags, concepts, and Context Vault extracted text; built the Nordic `CommandPaletteModal` with category filters & keyboard navigation; added course/lesson tag editors and filter bars in `CoursesView` and `LessonStudioView`.
+- Full Local Vault Backup & Restore: added transactional WAL-safe `VACUUM INTO` snapshot export (`.zip` with SQLite DB, `context_vault/`, and `whiteboards/`) and atomic validated restore in `archive.rs` + `db.rs`, surfaced in Settings -> Identity & Local Vault.
+- Weak-Spot & Missed-Criteria Study Log: added `get_weak_spots_report` aggregating dropped first-attempt marks, Chess.com ratings, and FSRS lapses across Lesson & Consolidation sessions, surfaced in Consolidation Hub with spoiler-blurred criteria reveal toggles and 1-click "Drill Weak Concepts".
+- Live Scene Preview in Lesson Studio: renders the live `SceneVisualStage` engine right inside the Slide Content editor with beat steppers and interactive parameters.
+- Housekeeping: removed unused `SectionStubView.tsx`.

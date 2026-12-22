@@ -50,6 +50,13 @@ export function HomeView({
   const [recallQueue, setRecallQueue] = useState<ConsolidationQueueView | null>(null);
   const [gamification, setGamification] = useState<GamificationStateDto | null>(null);
   const [freezeNotice, setFreezeNotice] = useState<string | null>(null);
+  const [setupBannerDismissed, setSetupBannerDismissed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('explainee_setup_banner_dismissed_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
   const { profile, counts, settings } = bootstrap;
 
   useEffect(() => {
@@ -100,6 +107,46 @@ export function HomeView({
       {/* Left 62%: Daily Streak + XP Bar + Active Courses */}
       <div className="w-[62%] h-full min-w-0 min-h-0 flex flex-col gap-[1px] bg-[#E2E8F0]">
         <section className="bg-white px-5 py-4 shrink-0 space-y-3.5">
+          {!setupBannerDismissed && settings.aiProviderId === 'mock_demo' && (
+            <div className="px-3.5 py-2.5 rounded-md border border-[#CBD5E1] bg-[#F8FAFC] flex items-center justify-between gap-3 text-[12px]">
+              <div className="min-w-0 space-y-0.5">
+                <div className="font-semibold text-[#0F172A]">
+                  Running in Offline Demo AI Mode
+                </div>
+                <p className="text-[11.5px] text-[#475569]">
+                  Connect a CLI subscription, API key, local Ollama model, or author full courses from Claude Desktop via MCP.
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    sfx.play('nav_switch');
+                    onNavigate('settings');
+                  }}
+                  className={`h-7 px-2.5 text-[11px] font-semibold cursor-pointer ${NORDIC.primaryBtn}`}
+                >
+                  Set Up AI / MCP
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSetupBannerDismissed(true);
+                    try {
+                      window.localStorage.setItem('explainee_setup_banner_dismissed_v1', '1');
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className="h-7 w-7 inline-flex items-center justify-center rounded text-[#64748B] hover:text-[#0F172A] hover:bg-[#E2E8F0]/60 cursor-pointer"
+                  aria-label="Dismiss setup notice"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {freezeNotice && (
             <div className="px-3.5 py-2 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] flex items-center justify-between gap-2 text-[12px] text-[#1E3A8A]">
               <div className="flex items-center gap-2 min-w-0">

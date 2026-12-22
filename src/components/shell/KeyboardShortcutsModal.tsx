@@ -15,6 +15,7 @@ const SHORTCUT_GROUPS: Array<{
   {
     title: 'Navigation',
     items: [
+      { keys: ['Ctrl', 'K'], label: 'Open global workspace search (Courses, Lessons, Tags, Vault)' },
       { keys: ['Ctrl', 'B'], label: 'Expand or collapse left navigation rail' },
       { keys: ['Alt', '1'], label: 'Go to Home Dashboard' },
       { keys: ['Alt', '2'], label: 'Go to Courses & Context Vault' },

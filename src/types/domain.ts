@@ -897,6 +897,69 @@ export interface DesktopAppActionResult {
   restartHint: string;
 }
 
+export interface GlobalSearchHit {
+  kind: 'course' | 'topic' | 'lesson' | 'concept' | 'asset' | string;
+  id: string;
+  title: string;
+  subtitle: string;
+  courseId: string;
+  courseTitle: string;
+  lessonId: string | null;
+  tags: string[];
+  snippet: string | null;
+}
+
+export interface VaultBackupResult {
+  exportedPath: string;
+  sizeBytes: number;
+  coursesCount: number;
+  lessonsCount: number;
+  conceptsCount: number;
+  assetsCount: number;
+}
+
+export interface VaultRestoreResult {
+  restoredCourses: number;
+  restoredLessons: number;
+  restoredConcepts: number;
+  restoredAssets: number;
+  bootstrap: BootstrapState;
+}
+
+export interface WeakCriterionItem {
+  index: number;
+  text: string;
+  clearedLater: boolean;
+}
+
+export interface WeakSpotItem {
+  conceptId: string;
+  conceptTitle: string;
+  lessonId: string;
+  lessonTitle: string;
+  courseId: string;
+  courseTitle: string;
+  topicTitle: string | null;
+  latestRating: string | null;
+  worstRating: string | null;
+  lastMarksAwarded: number;
+  lastMarksTotal: number;
+  lapses: number;
+  difficulty: number;
+  retrievabilityPct: number;
+  lastReviewedAt: string | null;
+  questionPrompt: string;
+  missedCriteria: WeakCriterionItem[];
+  weaknessScore: number;
+}
+
+export interface WeakSpotsReport {
+  totalWeakConcepts: number;
+  totalMissedCriteria: number;
+  totalLapses: number;
+  items: WeakSpotItem[];
+}
+
 export const DEFAULT_AVATAR_CONFIG: AvatarConfig = {
   skin: 'light',
   face: 'smile',

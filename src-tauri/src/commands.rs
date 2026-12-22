@@ -15,6 +15,7 @@ use crate::archive;
 use crate::consolidation::{
     self, ConsolidationQueueView, ConsolidationSessionView, SendConsolidationMentorMessageInput,
     StartConsolidationInput, SubmitConsolidationAnswerInput, SyncConsolidationTimerInput,
+    WeakSpotsReport,
 };
 use crate::db::Database;
 use crate::error::AppResult;
@@ -32,10 +33,10 @@ use crate::lesson_engine::{
 use crate::models::{
     AddContextAssetBytesInput, AddContextAssetPathInput, BootstrapState, ConceptRecord,
     ContextAssetPreview, ContextAssetRecord, CourseDetail, CourseSummary, CreateConceptInput,
-    CreateCourseInput, CreateLessonInput, CreateTopicInput, ImportArchiveResult, LessonRecord,
-    ReorderLessonsInput, TopicRecord, UpdateAiVoiceSettingsInput, UpdateConceptInput,
+    CreateCourseInput, CreateLessonInput, CreateTopicInput, GlobalSearchHit, ImportArchiveResult,
+    LessonRecord, ReorderLessonsInput, TopicRecord, UpdateAiVoiceSettingsInput, UpdateConceptInput,
     UpdateContextAssetKindInput, UpdateCourseInput, UpdateLessonInput, UpdatePreferencesInput,
-    UpdateTopicInput,
+    UpdateTopicInput, VaultBackupResult, VaultRestoreResult,
 };
 use crate::native_tts::NativeKokoroManager;
 use crate::voice::{
@@ -642,4 +643,62 @@ pub fn uninstall_desktop_mcp_integration(
     custom_config_path: Option<String>,
 ) -> AppResult<DesktopAppActionResult> {
     uninstall_desktop_app_mcp(&app_id, custom_config_path.as_deref())
+}
+
+// --- Milestone 9: Global Search, Tag Editors, Full Vault Backup & Weak-Spot Review ---
+
+#[tauri::command]
+pub fn set_course_tags(
+    db: State<'_, Arc<Database>>,
+    course_id: String,
+    tags: Vec<String>,
+) -> AppResult<CourseSummary> {
+    db.set_course_tags(&course_id, tags)
+}
+
+#[tauri::command]
+pub fn set_lesson_tags(
+    db: State<'_, Arc<Database>>,
+    lesson_id: String,
+    tags: Vec<String>,
+) -> AppResult<LessonRecord> {
+    db.set_lesson_tags(&lesson_id, tags)
+}
+
+#[tauri::command]
+pub fn global_search(
+    db: State<'_, Arc<Database>>,
+    query: String,
+    limit: Option<usize>,
+) -> AppResult<Vec<GlobalSearchHit>> {
+    db.global_search(&query, limit.unwrap_or(28))
+}
+
+#[tauri::command]
+pub fn export_full_vault_backup(
+    db: State<'_, Arc<Database>>,
+    target_path: String,
+) -> AppResult<VaultBackupResult> {
+    archive::export_full_vault_backup_to_path(&db, Path::new(&target_path))
+}
+
+#[tauri::command]
+pub fn restore_full_vault_backup_path(
+    db: State<'_, Arc<Database>>,
+    backup_path: String,
+) -> AppResult<VaultRestoreResult> {
+    archive::restore_full_vault_backup_from_path(&db, Path::new(&backup_path))
+}
+
+#[tauri::command]
+pub fn restore_full_vault_backup_bytes(
+    db: State<'_, Arc<Database>>,
+    bytes: Vec<u8>,
+) -> AppResult<VaultRestoreResult> {
+    archive::restore_full_vault_backup_bytes(&db, &bytes)
+}
+
+#[tauri::command]
+pub fn get_weak_spots_report(db: State<'_, Arc<Database>>) -> AppResult<WeakSpotsReport> {
+    consolidation::get_weak_spots_report(&db)
 }

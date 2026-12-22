@@ -141,6 +141,13 @@ pub fn run() {
             commands::list_desktop_mcp_integrations,
             commands::install_desktop_mcp_integration,
             commands::uninstall_desktop_mcp_integration,
+            commands::set_course_tags,
+            commands::set_lesson_tags,
+            commands::global_search,
+            commands::export_full_vault_backup,
+            commands::restore_full_vault_backup_path,
+            commands::restore_full_vault_backup_bytes,
+            commands::get_weak_spots_report,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Explainee desktop application");

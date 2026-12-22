@@ -11,7 +11,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::ingestion::{extract_context_pages, save_asset_bytes};
-use crate::models::{ContextPageExcerpt, ImportArchiveResult};
+use crate::models::{ContextPageExcerpt, ImportArchiveResult, VaultBackupResult, VaultRestoreResult};
 
 const ARCHIVE_SCHEMA_VERSION: u32 = 1;
 
@@ -494,4 +494,301 @@ pub fn import_archive_from_path(
 ) -> AppResult<ImportArchiveResult> {
     let bytes = std::fs::read(archive_path)?;
     import_archive_bytes(db, &bytes, target_course_id)
+}
+
+// ============================================================================
+// FULL LOCAL VAULT BACKUP & RESTORE (.explainee-backup.zip)
+// ============================================================================
+
+const FULL_BACKUP_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultBackupManifest {
+    pub schema_version: u32,
+    pub backup_kind: String, // "full_vault"
+    pub app_version: String,
+    pub exported_at: String,
+    pub display_name: String,
+    pub courses_count: i64,
+    pub lessons_count: i64,
+    pub concepts_count: i64,
+    pub assets_count: i64,
+}
+
+fn collect_relative_files(root: &Path, rel_prefix: &str, out: &mut Vec<(String, Vec<u8>)>) -> AppResult<()> {
+    let dir = root.join(rel_prefix);
+    if !dir.exists() || !dir.is_dir() {
+        return Ok(());
+    }
+    let mut stack = vec![(dir, rel_prefix.to_string())];
+    while let Some((current_dir, prefix)) = stack.pop() {
+        for entry in std::fs::read_dir(&current_dir)?.flatten() {
+            let path = entry.path();
+            let file_name = entry.file_name().to_string_lossy().to_string();
+            if file_name.starts_with('.') {
+                continue;
+            }
+            let entry_rel = format!("{prefix}/{file_name}");
+            if path.is_dir() {
+                stack.push((path, entry_rel));
+            } else if path.is_file() {
+                if let Ok(bytes) = std::fs::read(&path) {
+                    out.push((entry_rel, bytes));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn export_full_vault_backup_bytes(db: &Database) -> AppResult<(Vec<u8>, VaultBackupManifest)> {
+    let bootstrap = db.get_bootstrap_state()?;
+    let assets_count: i64 = {
+        let conn = db.lock_conn()?;
+        conn.query_row("SELECT COUNT(*) FROM context_assets", [], |r| r.get(0))?
+    };
+
+    // Snapshot live WAL SQLite database into a clean temp file via VACUUM INTO
+    let tmp_dir = db.app_data_dir().join("tmp");
+    std::fs::create_dir_all(&tmp_dir)?;
+    let snap_path = tmp_dir.join(format!("vault_snapshot_{}.db", Uuid::new_v4()));
+    db.snapshot_db_to_file(&snap_path)?;
+    let db_bytes = std::fs::read(&snap_path)?;
+    let _ = std::fs::remove_file(&snap_path);
+
+    let mut extra_files: Vec<(String, Vec<u8>)> = Vec::new();
+    collect_relative_files(db.app_data_dir(), "assets", &mut extra_files)?;
+    collect_relative_files(db.app_data_dir(), "context_vault", &mut extra_files)?;
+    collect_relative_files(db.app_data_dir(), "whiteboards", &mut extra_files)?;
+
+    let manifest = VaultBackupManifest {
+        schema_version: FULL_BACKUP_SCHEMA_VERSION,
+        backup_kind: "full_vault".into(),
+        app_version: env!("CARGO_PKG_VERSION").into(),
+        exported_at: Utc::now().to_rfc3339(),
+        display_name: bootstrap.profile.display_name,
+        courses_count: bootstrap.counts.courses_count,
+        lessons_count: bootstrap.counts.lessons_count,
+        concepts_count: bootstrap.counts.concepts_count,
+        assets_count,
+    };
+
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut zip = ZipWriter::new(&mut cursor);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+        zip.start_file("backup_manifest.json", options)
+            .map_err(|e| AppError::State(format!("Backup manifest write error: {e}")))?;
+        zip.write_all(&serde_json::to_vec_pretty(&manifest)?)?;
+
+        zip.start_file("explainee.db", options)
+            .map_err(|e| AppError::State(format!("Backup DB write error: {e}")))?;
+        zip.write_all(&db_bytes)?;
+
+        for (rel_path, bytes) in &extra_files {
+            validate_safe_archive_entry(rel_path)?;
+            zip.start_file(rel_path, options)
+                .map_err(|e| AppError::State(format!("Backup file write error: {e}")))?;
+            zip.write_all(bytes)?;
+        }
+
+        zip.finish()
+            .map_err(|e| AppError::State(format!("Backup ZIP finish error: {e}")))?;
+    }
+
+    Ok((cursor.into_inner(), manifest))
+}
+
+pub fn export_full_vault_backup_to_path(
+    db: &Database,
+    target_path: &Path,
+) -> AppResult<VaultBackupResult> {
+    let (bytes, manifest) = export_full_vault_backup_bytes(db)?;
+    if let Some(parent) = target_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(target_path, &bytes)?;
+    Ok(VaultBackupResult {
+        exported_path: target_path.to_string_lossy().to_string(),
+        size_bytes: bytes.len() as u64,
+        courses_count: manifest.courses_count,
+        lessons_count: manifest.lessons_count,
+        concepts_count: manifest.concepts_count,
+        assets_count: manifest.assets_count,
+    })
+}
+
+pub fn restore_full_vault_backup_bytes(
+    db: &Database,
+    bytes: &[u8],
+) -> AppResult<VaultRestoreResult> {
+    let cursor = Cursor::new(bytes);
+    let mut archive = ZipArchive::new(cursor)
+        .map_err(|e| AppError::Validation(format!("Invalid backup ZIP archive: {e}")))?;
+
+    let manifest: VaultBackupManifest = {
+        let mut entry = archive.by_name("backup_manifest.json").map_err(|_| {
+            AppError::Validation(
+                "Backup archive is missing backup_manifest.json. Is this a course .explainee file instead of a full vault backup?".into(),
+            )
+        })?;
+        let mut s = String::new();
+        entry.read_to_string(&mut s)?;
+        serde_json::from_str(&s)
+            .map_err(|e| AppError::Validation(format!("Malformed backup_manifest.json: {e}")))?
+    };
+
+    if manifest.backup_kind != "full_vault" {
+        return Err(AppError::Validation(format!(
+            "Unsupported backup kind '{}'",
+            manifest.backup_kind
+        )));
+    }
+
+    let mut db_bytes = Vec::new();
+    {
+        let mut db_entry = archive
+            .by_name("explainee.db")
+            .map_err(|_| AppError::Validation("Backup archive is missing explainee.db".into()))?;
+        db_entry.read_to_end(&mut db_bytes)?;
+    }
+
+    // Stage SQLite DB and atomically replace active database
+    let tmp_dir = db.app_data_dir().join("tmp");
+    std::fs::create_dir_all(&tmp_dir)?;
+    let staged_db = tmp_dir.join(format!("restore_{}.db", Uuid::new_v4()));
+    std::fs::write(&staged_db, &db_bytes)?;
+
+    let replace_res = db.replace_db_from_file(&staged_db);
+    let _ = std::fs::remove_file(&staged_db);
+    replace_res?;
+
+    // Replace assets/, context_vault/, and whiteboards/ folders cleanly with backup contents
+    let assets_dir = db.app_data_dir().join("assets");
+    let vault_dir = db.app_data_dir().join("context_vault");
+    let boards_dir = db.app_data_dir().join("whiteboards");
+    if assets_dir.exists() {
+        let _ = std::fs::remove_dir_all(&assets_dir);
+    }
+    if vault_dir.exists() {
+        let _ = std::fs::remove_dir_all(&vault_dir);
+    }
+    if boards_dir.exists() {
+        let _ = std::fs::remove_dir_all(&boards_dir);
+    }
+
+    for idx in 0..archive.len() {
+        let mut entry = archive
+            .by_index(idx)
+            .map_err(|e| AppError::Validation(format!("ZIP read error: {e}")))?;
+        let name = entry.name().replace('\\', "/");
+        if !(name.starts_with("assets/")
+            || name.starts_with("context_vault/")
+            || name.starts_with("whiteboards/"))
+        {
+            continue;
+        }
+        if entry.is_dir() {
+            continue;
+        }
+        validate_safe_archive_entry(&name)?;
+        let out_path = db.app_data_dir().join(&name);
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut buf = Vec::new();
+        entry.read_to_end(&mut buf)?;
+        std::fs::write(&out_path, buf)?;
+    }
+
+    let bootstrap = db.get_bootstrap_state()?;
+    let restored_assets: i64 = {
+        let conn = db.lock_conn()?;
+        conn.query_row("SELECT COUNT(*) FROM context_assets", [], |r| r.get(0))?
+    };
+
+    Ok(VaultRestoreResult {
+        restored_courses: bootstrap.counts.courses_count,
+        restored_lessons: bootstrap.counts.lessons_count,
+        restored_concepts: bootstrap.counts.concepts_count,
+        restored_assets,
+        bootstrap,
+    })
+}
+
+pub fn restore_full_vault_backup_from_path(
+    db: &Database,
+    backup_path: &Path,
+) -> AppResult<VaultRestoreResult> {
+    let bytes = std::fs::read(backup_path)?;
+    restore_full_vault_backup_bytes(db, &bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{AddContextAssetBytesInput, CreateCourseInput, CreateLessonInput, UpdatePreferencesInput};
+
+    #[test]
+    fn full_vault_backup_and_restore_preserves_db_and_context_files() {
+        let src_dir = std::env::temp_dir().join(format!("explainee_bkp_src_{}", Uuid::new_v4()));
+        let dst_dir = std::env::temp_dir().join(format!("explainee_bkp_dst_{}", Uuid::new_v4()));
+        let src_db = Database::open(src_dir.clone(), src_dir.join("explainee.db")).unwrap();
+
+        src_db
+            .update_preferences(UpdatePreferencesInput {
+                display_name: Some("Ada Lovelace".into()),
+                sfx_muted: None,
+                sfx_volume: None,
+                animation_intensity: None,
+            })
+            .unwrap();
+        let course = src_db
+            .create_course(CreateCourseInput {
+                title: "Analytical Engines".into(),
+                description: Some("Full vault round-trip".into()),
+                accent_color: None,
+            })
+            .unwrap();
+        let lesson = src_db
+            .create_lesson(CreateLessonInput {
+                course_id: course.id.clone(),
+                topic_id: None,
+                title: "Bernoulli Algorithm".into(),
+                description: None,
+                estimated_minutes: Some(25),
+            })
+            .unwrap();
+        let asset = src_db
+            .add_context_asset_bytes(AddContextAssetBytesInput {
+                course_id: course.id.clone(),
+                lesson_id: Some(lesson.id.clone()),
+                filename: "note_g.md".into(),
+                bytes: b"# Note G\nFirst computer program.".to_vec(),
+                asset_kind: Some("notes".into()),
+            })
+            .unwrap();
+
+        let (backup_zip, manifest) = export_full_vault_backup_bytes(&src_db).unwrap();
+        assert_eq!(manifest.courses_count, 1);
+        assert_eq!(manifest.lessons_count, 1);
+        assert_eq!(manifest.assets_count, 1);
+
+        // Restore into a completely fresh file-backed Explainee vault
+        let dst_db = Database::open(dst_dir.clone(), dst_dir.join("explainee.db")).unwrap();
+        let restored = restore_full_vault_backup_bytes(&dst_db, &backup_zip).unwrap();
+
+        assert_eq!(restored.restored_courses, 1);
+        assert_eq!(restored.restored_lessons, 1);
+        assert_eq!(restored.restored_assets, 1);
+        assert_eq!(restored.bootstrap.profile.display_name, "Ada Lovelace");
+        assert!(dst_dir.join(&asset.relative_path).exists());
+
+        drop(src_db);
+        drop(dst_db);
+        let _ = std::fs::remove_dir_all(&src_dir);
+        let _ = std::fs::remove_dir_all(&dst_dir);
+    }
 }

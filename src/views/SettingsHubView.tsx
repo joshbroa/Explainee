@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   Bot,
   Check,
   Cpu,
   Database,
+  Download,
   Key,
   Mic,
   MicOff,
@@ -14,6 +16,7 @@ import {
   Square,
   Terminal,
   Trash2,
+  Upload,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -36,9 +39,13 @@ import { ExternalMcpSettingsPanel } from '../components/settings/ExternalMcpSett
 import {
   detectCliProviders,
   discoverLocalRuntimeModels,
+  exportFullVaultBackupWithDialog,
   getMcpServerStatus,
+  isTauriRuntime,
   listApiKeyStatuses,
   removeApiKeySecret,
+  restoreFullVaultBackupFromFile,
+  restoreFullVaultBackupWithDialog,
   saveApiKeySecret,
   testAiProviderConnection,
   toggleMcpServer,
@@ -155,8 +162,14 @@ export function SettingsHubView({
 
   useEffect(() => subscribeVoicePlayback(setVoicePlayback), []);
 
-  // Learner identity
+  // Learner identity & full vault backup/restore
   const [nameDraft, setNameDraft] = useState(bootstrap.profile.displayName);
+  const [backupBusy, setBackupBusy] = useState<'export' | 'restore' | null>(null);
+  const [confirmRestore, setConfirmRestore] = useState(false);
+  const [vaultNotice, setVaultNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
+    null,
+  );
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const flashSaved = useCallback((label: string) => {
     setSavedNotice(label);
@@ -1198,6 +1211,171 @@ export function SettingsHubView({
                 <div className="text-[11px] text-[#475569] font-mono-tabular break-all">
                   {bootstrap.dbPath}
                 </div>
+              </div>
+
+              {/* Full Local Vault Backup & Restore */}
+              <div className="p-4 bg-white border border-[#E2E8F0] rounded-lg space-y-3.5">
+                <div className="space-y-1">
+                  <div className="text-[13px] font-semibold text-[#0F172A]">
+                    Full Local Vault Backup &amp; Restore
+                  </div>
+                  <p className="text-[12px] text-[#475569] leading-relaxed">
+                    Snapshot your entire local Explainee profile into a single portable archive:
+                    all Courses, Lessons, Context Vault files, Whiteboards, FSRS spaced-repetition
+                    schedules, Streaks, XP, Gems, and unlocked items.
+                  </p>
+                </div>
+
+                <input
+                  ref={backupFileInputRef}
+                  type="file"
+                  accept=".zip,.json"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    setBackupBusy('restore');
+                    setVaultNotice(null);
+                    try {
+                      const res = await restoreFullVaultBackupFromFile(file);
+                      onBootstrapChange(res.bootstrap);
+                      setNameDraft(res.bootstrap.profile.displayName);
+                      sfx.play('gem_clink');
+                      setVaultNotice({
+                        kind: 'ok',
+                        text: `Vault restored: ${res.restoredCourses} courses, ${res.restoredLessons} lessons, ${res.restoredConcepts} concepts, ${res.restoredAssets} vault files.`,
+                      });
+                    } catch (err) {
+                      setVaultNotice({
+                        kind: 'err',
+                        text: err instanceof Error ? err.message : String(err),
+                      });
+                    } finally {
+                      setBackupBusy(null);
+                      setConfirmRestore(false);
+                    }
+                  }}
+                />
+
+                {vaultNotice && (
+                  <div
+                    className={`px-3 py-2 rounded-md border text-[11.5px] font-medium ${
+                      vaultNotice.kind === 'ok'
+                        ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D]'
+                        : 'bg-[#FEF2F2] border-[#FECACA] text-[#CA3431]'
+                    }`}
+                  >
+                    {vaultNotice.text}
+                  </div>
+                )}
+
+                {confirmRestore ? (
+                  <div className="p-3 rounded-md border border-[#FDE68A] bg-[#FFFBEB] space-y-2.5">
+                    <div className="flex items-start gap-2 text-[12px] text-[#92400E]">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#D97706]" />
+                      <span>
+                        Restoring a backup replaces your current local SQLite database, FSRS
+                        history, and Context Vault files. Consider exporting a fresh backup first.
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={backupBusy !== null}
+                        onClick={async () => {
+                          if (!isTauriRuntime()) {
+                            backupFileInputRef.current?.click();
+                            return;
+                          }
+                          setBackupBusy('restore');
+                          setVaultNotice(null);
+                          try {
+                            const res = await restoreFullVaultBackupWithDialog();
+                            if (res) {
+                              onBootstrapChange(res.bootstrap);
+                              setNameDraft(res.bootstrap.profile.displayName);
+                              sfx.play('gem_clink');
+                              setVaultNotice({
+                                kind: 'ok',
+                                text: `Vault restored: ${res.restoredCourses} courses, ${res.restoredLessons} lessons, ${res.restoredConcepts} concepts, ${res.restoredAssets} vault files.`,
+                              });
+                            }
+                          } catch (err) {
+                            setVaultNotice({
+                              kind: 'err',
+                              text: err instanceof Error ? err.message : String(err),
+                            });
+                          } finally {
+                            setBackupBusy(null);
+                            setConfirmRestore(false);
+                          }
+                        }}
+                        className="h-8 px-3 rounded-md bg-[#D97706] hover:bg-[#B45309] text-white text-[12px] font-semibold cursor-pointer disabled:opacity-45"
+                      >
+                        {backupBusy === 'restore' ? 'Restoring...' : 'Choose Backup File to Restore'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={backupBusy !== null}
+                        onClick={() => setConfirmRestore(false)}
+                        className={`h-8 px-3 text-[12px] font-medium cursor-pointer ${NORDIC.ghostBtn}`}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={backupBusy !== null}
+                      onClick={async () => {
+                        setBackupBusy('export');
+                        setVaultNotice(null);
+                        try {
+                          const res = await exportFullVaultBackupWithDialog();
+                          if (res) {
+                            sfx.play('gem_clink');
+                            const kb = Math.max(1, Math.round(res.sizeBytes / 1024));
+                            setVaultNotice({
+                              kind: 'ok',
+                              text: `Full backup exported (${kb} KB · ${res.coursesCount} courses, ${res.lessonsCount} lessons, ${res.assetsCount} files).`,
+                            });
+                          }
+                        } catch (err) {
+                          setVaultNotice({
+                            kind: 'err',
+                            text: err instanceof Error ? err.message : String(err),
+                          });
+                        } finally {
+                          setBackupBusy(null);
+                        }
+                      }}
+                      className={`h-8 px-3.5 inline-flex items-center gap-1.5 text-[12px] font-semibold cursor-pointer disabled:opacity-45 ${NORDIC.primaryBtn}`}
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>
+                        {backupBusy === 'export'
+                          ? 'Exporting Snapshot...'
+                          : 'Export Full Backup (.zip)'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={backupBusy !== null}
+                      onClick={() => {
+                        sfx.play('ui_click');
+                        setConfirmRestore(true);
+                      }}
+                      className={`h-8 px-3.5 inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer disabled:opacity-45 ${NORDIC.secondaryBtn}`}
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Restore from Backup</span>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}

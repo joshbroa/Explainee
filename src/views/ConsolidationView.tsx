@@ -2,11 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowRight,
   Brain,
   CheckCircle2,
   Clock,
+  Eye,
+  EyeOff,
   Gem,
   Layers,
   Play,
@@ -18,6 +21,7 @@ import {
 import { sfx } from '../audio/sfx';
 import { stopSpeaking } from '../audio/voice';
 import { AGENT_CATALOG } from '../components/agents/AgentPortrait';
+import { ChessRatingGlyph } from '../components/teaching/ChessRatingGlyph';
 import {
   PendingStudentMessage,
   StudentChatPane,
@@ -37,12 +41,13 @@ import {
   advanceConsolidationItem,
   cancelConsolidationSession,
   getConsolidationQueue,
+  getWeakSpotsReport,
   sendConsolidationMentorMessage,
   startConsolidationSession,
   submitConsolidationAnswer,
   syncConsolidationTimer,
 } from '../lib/tauri';
-import { ChessRatingId, NORDIC } from '../theme/nordic';
+import { CHESS_RATINGS, ChessRatingId, NORDIC } from '../theme/nordic';
 import {
   ActiveTeachSnapshot,
   AppSettings,
@@ -52,6 +57,7 @@ import {
   FsrsOutcome,
   SessionMessageDto,
   UserProfile,
+  WeakSpotsReport,
 } from '../types/domain';
 
 interface FlyingGemBurst {
@@ -92,6 +98,10 @@ export function ConsolidationView({
   onNavigateCourses,
 }: ConsolidationViewProps) {
   const [queue, setQueue] = useState<ConsolidationQueueView | null>(null);
+  const [weakSpots, setWeakSpots] = useState<WeakSpotsReport | null>(null);
+  const [hubTab, setHubTab] = useState<'overview' | 'weak_spots'>('overview');
+  const [weakCourseFilter, setWeakCourseFilter] = useState<string>('all');
+  const [revealedWeakKeys, setRevealedWeakKeys] = useState<Record<string, boolean>>({});
   const [session, setSession] = useState<ConsolidationSessionView | null>(null);
   const [inArena, setInArena] = useState(false);
   const [selectedConceptId, setSelectedConceptId] = useState<string | null>(null);
@@ -147,8 +157,12 @@ export function ConsolidationView({
   const loadQueue = useCallback(async () => {
     setLoadingQueue(true);
     try {
-      const q = await getConsolidationQueue();
+      const [q, ws] = await Promise.all([
+        getConsolidationQueue(),
+        getWeakSpotsReport().catch(() => null),
+      ]);
       setQueue(q);
+      setWeakSpots(ws);
       if (q.activeSession) {
         setSession(q.activeSession);
         const active = q.activeSession.activeItem;
@@ -1091,19 +1105,282 @@ export function ConsolidationView({
         ) : (
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
             <header
-              className={`h-11 px-4 flex items-center justify-between shrink-0 ${NORDIC.paneHeader}`}
+              className={`h-11 px-4 flex items-center justify-between gap-3 shrink-0 ${NORDIC.paneHeader}`}
             >
-              <div className="flex items-center gap-2 min-w-0">
-                <Brain className="w-4 h-4 text-[#2563EB] shrink-0" />
-                <h3 className={NORDIC.paneHeadingClass}>FSRS Spaced-Repetition Overview</h3>
+              <div className="flex items-center gap-4 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    sfx.play('ui_click');
+                    setHubTab('overview');
+                  }}
+                  className={`h-11 inline-flex items-center gap-1.5 text-[12.5px] font-semibold border-b-2 transition-colors cursor-pointer ${
+                    hubTab === 'overview'
+                      ? 'border-[#2563EB] text-[#0F172A]'
+                      : 'border-transparent text-[#64748B] hover:text-[#0F172A]'
+                  }`}
+                >
+                  <Brain className="w-4 h-4 text-[#2563EB] shrink-0" />
+                  <span>FSRS Overview</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    sfx.play('ui_click');
+                    setHubTab('weak_spots');
+                  }}
+                  className={`h-11 inline-flex items-center gap-1.5 text-[12.5px] font-semibold border-b-2 transition-colors cursor-pointer ${
+                    hubTab === 'weak_spots'
+                      ? 'border-[#2563EB] text-[#0F172A]'
+                      : 'border-transparent text-[#64748B] hover:text-[#0F172A]'
+                  }`}
+                >
+                  <AlertCircle className="w-4 h-4 text-[#E6912C] shrink-0" />
+                  <span>Weak Spots &amp; Mistakes</span>
+                  {weakSpots && weakSpots.totalWeakConcepts > 0 && (
+                    <span className="text-[10.5px] font-mono-tabular px-1.5 py-0.25 rounded bg-[#FEF3C7] text-[#B45309]">
+                      {weakSpots.totalWeakConcepts}
+                    </span>
+                  )}
+                </button>
               </div>
-              <span className="text-[11px] text-[#64748B] font-mono-tabular">
+              <span className="text-[11px] text-[#64748B] font-mono-tabular shrink-0">
                 {queue ? `${queue.dueCount} due · ${queue.totalTracked} tracked` : 'Loading...'}
               </span>
             </header>
 
             <div className="flex-1 min-h-0 overflow-y-auto p-6">
-              {selectedQueueItem ? (
+              {hubTab === 'weak_spots' ? (() => {
+                const allWeakItems = weakSpots?.items ?? [];
+                const courseOptions = Array.from(
+                  new Map(allWeakItems.map((it) => [it.courseId, it.courseTitle])).entries(),
+                );
+                const visibleWeak =
+                  weakCourseFilter === 'all'
+                    ? allWeakItems
+                    : allWeakItems.filter((it) => it.courseId === weakCourseFilter);
+
+                return (
+                  <div className="max-w-2xl mx-auto space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h2 className="text-[15px] font-bold text-[#0F172A]">
+                          Post-Mortem Study Log
+                        </h2>
+                        <p className="text-[12px] text-[#64748B]">
+                          Dropped mark-scheme criteria and FSRS lapses stay spoiler-blurred until you choose to inspect them.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {courseOptions.length > 1 && (
+                          <select
+                            value={weakCourseFilter}
+                            onChange={(e) => setWeakCourseFilter(e.target.value)}
+                            className="h-8 px-2.5 text-[12px] bg-[#F8FAFC] border border-[#CBD5E1] rounded-md text-[#334155]"
+                          >
+                            <option value="all">All Courses</option>
+                            {courseOptions.map(([cid, title]) => (
+                              <option key={cid} value={cid}>
+                                {title}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        {visibleWeak.length > 0 && !isActiveSprint && (
+                          <button
+                            type="button"
+                            disabled={startingSprint}
+                            onClick={() =>
+                              void handleStartSprint(
+                                visibleWeak.slice(0, 6).map((w) => w.conceptId),
+                              )
+                            }
+                            className={`h-8 px-3.5 inline-flex items-center gap-1.5 text-[12px] font-semibold cursor-pointer disabled:opacity-45 ${NORDIC.primaryBtn}`}
+                          >
+                            <Zap className="w-3.5 h-3.5" />
+                            <span>
+                              {startingSprint
+                                ? 'Crafting...'
+                                : `Drill Weak Concepts (${Math.min(6, visibleWeak.length)})`}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Compact Summary Strip */}
+                    <div className="grid grid-cols-3 border border-[#E2E8F0] rounded-lg divide-x divide-[#E2E8F0] bg-[#F8FAFC]">
+                      <div className="p-3">
+                        <div className="text-[11px] text-[#64748B]">Weak Concepts</div>
+                        <div className="text-[16px] font-bold text-[#0F172A] font-mono-tabular mt-0.5">
+                          {visibleWeak.length}
+                        </div>
+                      </div>
+                      <div className="p-3">
+                        <div className="text-[11px] text-[#64748B]">Missed Criteria</div>
+                        <div className="text-[16px] font-bold text-[#E6912C] font-mono-tabular mt-0.5">
+                          {visibleWeak.reduce((acc, i) => acc + i.missedCriteria.length, 0)}
+                        </div>
+                      </div>
+                      <div className="p-3">
+                        <div className="text-[11px] text-[#64748B]">FSRS Lapses</div>
+                        <div className="text-[16px] font-bold text-[#CA3431] font-mono-tabular mt-0.5">
+                          {visibleWeak.reduce((acc, i) => acc + i.lapses, 0)}
+                        </div>
+                      </div>
+                    </div>
+
+                    {visibleWeak.length === 0 ? (
+                      <div className="p-8 border border-[#E2E8F0] rounded-lg bg-[#F8FAFC] text-center space-y-2">
+                        <CheckCircle2 className="w-7 h-7 text-[#16A34A] mx-auto" />
+                        <div className="text-[13px] font-semibold text-[#0F172A]">
+                          No weak spots recorded yet
+                        </div>
+                        <p className="text-[12px] text-[#64748B] max-w-sm mx-auto">
+                          Any missed mark-scheme points, inaccuracies, mistakes, or FSRS lapses from
+                          your Teach and Consolidation sessions will automatically appear here.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {visibleWeak.map((item) => {
+                          const ratingKey = (item.worstRating ?? item.latestRating) as
+                            | ChessRatingId
+                            | null;
+                          const ratingMeta =
+                            ratingKey && ratingKey in CHESS_RATINGS
+                              ? CHESS_RATINGS[ratingKey]
+                              : null;
+
+                          return (
+                            <div
+                              key={item.conceptId}
+                              className="border border-[#E2E8F0] rounded-lg bg-white overflow-hidden"
+                            >
+                              <div className="px-4 py-3 bg-[#F8FAFC] border-b border-[#E2E8F0] flex items-start justify-between gap-3">
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="text-[11px] text-[#64748B] truncate">
+                                    {item.courseTitle}
+                                    {item.topicTitle ? ` · ${item.topicTitle}` : ''} ·{' '}
+                                    {item.lessonTitle}
+                                  </div>
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="text-[13.5px] font-bold text-[#0F172A]">
+                                      {item.conceptTitle}
+                                    </span>
+                                    {ratingMeta && ratingKey && (
+                                      <span
+                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border bg-white text-[10.5px] font-semibold"
+                                        style={{
+                                          borderColor: ratingMeta.hex,
+                                          color: ratingMeta.hex,
+                                        }}
+                                      >
+                                        <ChessRatingGlyph
+                                          ratingId={ratingKey}
+                                          size="sm"
+                                        />
+                                        <span>{ratingMeta.label}</span>
+                                      </span>
+                                    )}
+                                    {item.lastMarksTotal > 0 && (
+                                      <span className="text-[11px] font-mono-tabular font-semibold text-[#475569]">
+                                        {item.lastMarksAwarded}/{item.lastMarksTotal} marks
+                                      </span>
+                                    )}
+                                    {item.lapses > 0 && (
+                                      <span className="text-[11px] font-mono-tabular text-[#CA3431]">
+                                        {item.lapses}{' '}
+                                        {item.lapses === 1 ? 'lapse' : 'lapses'}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                                {!isActiveSprint && (
+                                  <button
+                                    type="button"
+                                    disabled={startingSprint}
+                                    onClick={() => void handleStartSprint([item.conceptId])}
+                                    className={`h-7 px-2.5 inline-flex items-center gap-1 text-[11px] font-semibold shrink-0 cursor-pointer disabled:opacity-45 ${NORDIC.secondaryBtn}`}
+                                  >
+                                    <Zap className="w-3 h-3 text-[#2563EB]" />
+                                    <span>Drill</span>
+                                  </button>
+                                )}
+                              </div>
+
+                              <div className="p-4 space-y-2.5">
+                                <div className="text-[12px] text-[#334155]">
+                                  <span className="font-semibold text-[#0F172A]">Prompt: </span>
+                                  {item.questionPrompt}
+                                </div>
+
+                                {item.missedCriteria.length > 0 && (
+                                  <div className="space-y-1.5">
+                                    <div className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
+                                      Dropped Mark-Scheme Points ({item.missedCriteria.length})
+                                    </div>
+                                    <div className="space-y-1.5">
+                                      {item.missedCriteria.map((mc) => {
+                                        const key = `${item.conceptId}:${mc.index}`;
+                                        const revealed = Boolean(revealedWeakKeys[key]);
+                                        return (
+                                          <div
+                                            key={key}
+                                            className="px-3 py-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between gap-3"
+                                          >
+                                            <div className="min-w-0 flex-1 flex items-center gap-2">
+                                              <span className="text-[10.5px] font-mono-tabular font-semibold text-[#64748B] shrink-0">
+                                                M{mc.index + 1}
+                                              </span>
+                                              <span
+                                                className={`text-[12px] text-[#0F172A] transition-all ${
+                                                  revealed
+                                                    ? 'select-text'
+                                                    : 'blur-[5px] select-none opacity-65'
+                                                }`}
+                                              >
+                                                {mc.text}
+                                              </span>
+                                            </div>
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                sfx.play('ui_click');
+                                                setRevealedWeakKeys((prev) => ({
+                                                  ...prev,
+                                                  [key]: !prev[key],
+                                                }));
+                                              }}
+                                              className="h-6 px-2 rounded border border-[#CBD5E1] bg-white hover:bg-[#F1F5F9] text-[10.5px] font-medium text-[#334155] inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                                            >
+                                              {revealed ? (
+                                                <>
+                                                  <EyeOff className="w-3 h-3" />
+                                                  <span>Hide</span>
+                                                </>
+                                              ) : (
+                                                <>
+                                                  <Eye className="w-3 h-3" />
+                                                  <span>Reveal</span>
+                                                </>
+                                              )}
+                                            </button>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })() : selectedQueueItem ? (
                 <div className="max-w-xl mx-auto space-y-5">
                   <div className="space-y-1">
                     <div className="text-[11px] font-medium text-[#64748B]">

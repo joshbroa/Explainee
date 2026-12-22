@@ -5,6 +5,7 @@ import { sfx } from './audio/sfx';
 import { stopSpeaking, warmUpNarrationEngine } from './audio/voice';
 import { StreakChestPopup } from './components/gamification/StreakChestPopup';
 import { AppShell } from './components/shell/AppShell';
+import { CommandPaletteModal } from './components/shell/CommandPaletteModal';
 import { KeyboardShortcutsModal } from './components/shell/KeyboardShortcutsModal';
 import {
   advanceLessonStep,
@@ -53,6 +54,7 @@ export default function App() {
   const [activeSession, setActiveSession] = useState<LessonSessionView | null>(null);
   const [shopInitialTab, setShopInitialTab] = useState<'all' | 'chests'>('all');
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [streakPopup, setStreakPopup] = useState<{
     streakCount: number;
     chestLabel: string;
@@ -185,6 +187,13 @@ export default function App() {
         Boolean(target?.isContentEditable);
 
       const mod = e.ctrlKey || e.metaKey;
+
+      if (mod && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        sfx.play('ui_click');
+        setSearchOpen((prev) => !prev);
+        return;
+      }
 
       if (mod && e.key.toLowerCase() === 'b') {
         e.preventDefault();
@@ -370,6 +379,7 @@ export default function App() {
         onToggleNav={() => setNavExpanded((prev) => !prev)}
         onSelectSection={handleSelectSection}
         onOpenShortcuts={() => setShortcutsOpen(true)}
+        onOpenSearch={() => setSearchOpen(true)}
       >
       {activeSection === 'home' && (
         <HomeView
@@ -451,6 +461,13 @@ export default function App() {
           />
         )}
       </AppShell>
+      <CommandPaletteModal
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        onOpenCourse={(cid) => handleOpenCourse(cid)}
+        onOpenStudio={(cid, lid) => handleOpenStudio(cid, lid)}
+        onLaunchLesson={(lid) => void handleLaunchLesson(lid, 'learn')}
+      />
       <KeyboardShortcutsModal
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}

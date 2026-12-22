@@ -33,6 +33,7 @@ import {
   GamificationStateDto,
   GeneratedLessonResult,
   GenerateLessonInput,
+  GlobalSearchHit,
   ImportArchiveResult,
   InventoryBoostDto,
   KeySlotStatus,
@@ -60,6 +61,9 @@ import {
   UpdateLessonInput,
   UpdatePreferencesInput,
   UpdateTopicInput,
+  VaultBackupResult,
+  VaultRestoreResult,
+  WeakSpotsReport,
 } from '../types/domain';
 
 const BROWSER_STATE_KEY = 'explainee_browser_preview_state_v2';
@@ -83,6 +87,7 @@ interface BrowserStore {
     title: string;
     description: string;
     accentColor: string;
+    tags?: string[];
     sortOrder: number;
     createdAt: string;
     updatedAt: string;
@@ -197,6 +202,7 @@ function buildBrowserCourseSummary(
     title: c.title,
     description: c.description,
     accentColor: c.accentColor,
+    tags: c.tags ?? [],
     sortOrder: c.sortOrder,
     topicsCount: courseTopics.length,
     lessonsCount: courseLessons.length,
@@ -4094,5 +4100,293 @@ export async function pickCustomMcpConfigFile(): Promise<string | null> {
     filters: [{ name: 'MCP Config Files', extensions: ['json', 'toml'] }],
   });
   return typeof selected === 'string' ? selected : null;
+}
+
+// ============================================================================
+// MILESTONE 9: TAGS, GLOBAL SEARCH (Ctrl+K), FULL VAULT BACKUP, WEAK SPOTS
+// ============================================================================
+
+function normalizeTagsBrowser(tags: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of tags) {
+    const trimmed = raw.trim().slice(0, 40);
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+export async function setCourseTags(
+  courseId: string,
+  tags: string[],
+): Promise<CourseSummary> {
+  if (isTauriRuntime()) {
+    return invoke<CourseSummary>('set_course_tags', { courseId, tags });
+  }
+  const store = readBrowserStore();
+  const c = store.courses.find((item) => item.id === courseId);
+  if (!c) throw new Error('Course not found');
+  c.tags = normalizeTagsBrowser(tags);
+  c.updatedAt = new Date().toISOString();
+  writeBrowserStore(store);
+  const all = await listCourses();
+  const updated = all.find((x) => x.id === courseId);
+  if (!updated) throw new Error('Course not found');
+  return updated;
+}
+
+export async function setLessonTags(
+  lessonId: string,
+  tags: string[],
+): Promise<LessonRecord> {
+  if (isTauriRuntime()) {
+    return invoke<LessonRecord>('set_lesson_tags', { lessonId, tags });
+  }
+  const store = readBrowserStore();
+  const lesson = store.lessons.find((l) => l.id === lessonId);
+  if (!lesson) throw new Error('Lesson not found');
+  lesson.tags = normalizeTagsBrowser(tags);
+  lesson.updatedAt = new Date().toISOString();
+  writeBrowserStore(store);
+  return { ...lesson };
+}
+
+export async function globalSearch(
+  query: string,
+  limit = 28,
+): Promise<GlobalSearchHit[]> {
+  if (isTauriRuntime()) {
+    return invoke<GlobalSearchHit[]>('global_search', { query, limit });
+  }
+  const store = readBrowserStore();
+  const q = query.trim().toLowerCase();
+  const hits: GlobalSearchHit[] = [];
+
+  for (const c of store.courses) {
+    const tags = c.tags ?? [];
+    if (
+      !q ||
+      c.title.toLowerCase().includes(q) ||
+      c.description.toLowerCase().includes(q) ||
+      tags.some((t) => t.toLowerCase().includes(q))
+    ) {
+      hits.push({
+        kind: 'course',
+        id: c.id,
+        title: c.title,
+        subtitle: c.description || 'Course',
+        courseId: c.id,
+        courseTitle: c.title,
+        lessonId: null,
+        tags,
+        snippet: null,
+      });
+    }
+  }
+
+  for (const l of store.lessons) {
+    const c = store.courses.find((x) => x.id === l.courseId);
+    const t = store.topics.find((x) => x.id === l.topicId);
+    const tags = l.tags ?? [];
+    if (
+      !q ||
+      l.title.toLowerCase().includes(q) ||
+      l.description.toLowerCase().includes(q) ||
+      tags.some((tag) => tag.toLowerCase().includes(q))
+    ) {
+      hits.push({
+        kind: 'lesson',
+        id: l.id,
+        title: l.title,
+        subtitle: `${c?.title ?? 'Course'}${t ? ` / ${t.title}` : ''} · ${l.status}`,
+        courseId: l.courseId,
+        courseTitle: c?.title ?? 'Course',
+        lessonId: l.id,
+        tags,
+        snippet: l.description || null,
+      });
+    }
+  }
+
+  if (q) {
+    for (const k of store.concepts) {
+      const l = store.lessons.find((x) => x.id === k.lessonId);
+      const c = store.courses.find((x) => x.id === l?.courseId);
+      if (
+        k.title.toLowerCase().includes(q) ||
+        k.teachingGoal.toLowerCase().includes(q)
+      ) {
+        hits.push({
+          kind: 'concept',
+          id: k.id,
+          title: k.title,
+          subtitle: `${c?.title ?? 'Course'} · ${l?.title ?? 'Lesson'}`,
+          courseId: l?.courseId ?? '',
+          courseTitle: c?.title ?? 'Course',
+          lessonId: k.lessonId,
+          tags: [],
+          snippet: k.teachingGoal || null,
+        });
+      }
+    }
+
+    for (const a of store.assets) {
+      const c = store.courses.find((x) => x.id === a.courseId);
+      const pageHit = a.pages.find((p) => p.text.toLowerCase().includes(q));
+      if (a.originalFilename.toLowerCase().includes(q) || pageHit) {
+        hits.push({
+          kind: 'asset',
+          id: a.id,
+          title: a.originalFilename,
+          subtitle: `${c?.title ?? 'Course'} · Vault (${a.assetKind.replace('_', ' ')})`,
+          courseId: a.courseId,
+          courseTitle: c?.title ?? 'Course',
+          lessonId: a.lessonId,
+          tags: [],
+          snippet: pageHit ? `p.${pageHit.pageNumber}: ${pageHit.text.slice(0, 120)}` : null,
+        });
+      }
+    }
+  }
+
+  return hits.slice(0, limit);
+}
+
+export async function exportFullVaultBackupWithDialog(): Promise<VaultBackupResult | null> {
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  const defaultFile = `explainee-vault-backup-${dateStamp}.zip`;
+
+  if (isTauriRuntime()) {
+    const targetPath = await saveDialog({
+      title: 'Export Full Explainee Vault Backup',
+      defaultPath: defaultFile,
+      filters: [{ name: 'Explainee Vault Backup (.zip)', extensions: ['zip'] }],
+    });
+    if (!targetPath) return null;
+    return invoke<VaultBackupResult>('export_full_vault_backup', { targetPath });
+  }
+
+  // Browser preview fallback: download JSON backup snapshot
+  const store = readBrowserStore();
+  const payload = JSON.stringify(
+    {
+      backupKind: 'full_vault_browser_preview',
+      exportedAt: new Date().toISOString(),
+      store,
+    },
+    null,
+    2,
+  );
+  const blob = new Blob([payload], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `explainee-vault-preview-${dateStamp}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+  return {
+    exportedPath: a.download,
+    sizeBytes: blob.size,
+    coursesCount: store.courses.length,
+    lessonsCount: store.lessons.length,
+    conceptsCount: store.concepts.length,
+    assetsCount: store.assets.length,
+  };
+}
+
+export async function restoreFullVaultBackupWithDialog(): Promise<VaultRestoreResult | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await openDialog({
+    title: 'Restore Full Explainee Vault Backup',
+    multiple: false,
+    directory: false,
+    filters: [{ name: 'Explainee Vault Backup (.zip)', extensions: ['zip'] }],
+  });
+  if (typeof selected !== 'string' || !selected) return null;
+  return invoke<VaultRestoreResult>('restore_full_vault_backup_path', {
+    backupPath: selected,
+  });
+}
+
+export async function restoreFullVaultBackupFromFile(
+  file: File,
+): Promise<VaultRestoreResult> {
+  if (isTauriRuntime()) {
+    const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
+    return invoke<VaultRestoreResult>('restore_full_vault_backup_bytes', { bytes });
+  }
+  const text = await file.text();
+  const parsed = JSON.parse(text) as { store?: BrowserStore };
+  if (!parsed?.store) {
+    throw new Error('Invalid browser preview backup file.');
+  }
+  writeBrowserStore(parsed.store);
+  const bootstrap = await getBootstrapState();
+  return {
+    restoredCourses: parsed.store.courses.length,
+    restoredLessons: parsed.store.lessons.length,
+    restoredConcepts: parsed.store.concepts.length,
+    restoredAssets: parsed.store.assets.length,
+    bootstrap,
+  };
+}
+
+export async function getWeakSpotsReport(): Promise<WeakSpotsReport> {
+  if (isTauriRuntime()) {
+    return invoke<WeakSpotsReport>('get_weak_spots_report');
+  }
+  const store = readBrowserStore();
+  const items = store.concepts.slice(0, 2).map((k, idx) => {
+    const l = store.lessons.find((x) => x.id === k.lessonId);
+    const c = store.courses.find((x) => x.id === l?.courseId);
+    const t = store.topics.find((x) => x.id === l?.topicId);
+    let prompt = `Explain ${k.title} clearly from memory.`;
+    let criteria: string[] = [
+      'State the governing physical law or definition accurately',
+      'Explain the causal mechanism linking cause to outcome',
+    ];
+    try {
+      const qb = JSON.parse(k.questionBankJson) as QuestionBankItem[];
+      if (qb[0]?.prompt) prompt = qb[0].prompt;
+      if (qb[0]?.criteria?.length) criteria = qb[0].criteria;
+    } catch {
+      // use defaults
+    }
+    return {
+      conceptId: k.id,
+      conceptTitle: k.title,
+      lessonId: k.lessonId,
+      lessonTitle: l?.title ?? 'Lesson',
+      courseId: l?.courseId ?? '',
+      courseTitle: c?.title ?? 'Course',
+      topicTitle: t?.title ?? null,
+      latestRating: idx === 0 ? 'mistake' : 'inaccuracy',
+      worstRating: idx === 0 ? 'miss' : 'inaccuracy',
+      lastMarksAwarded: idx === 0 ? 1 : 2,
+      lastMarksTotal: Math.max(2, criteria.length),
+      lapses: idx === 0 ? 2 : 1,
+      difficulty: idx === 0 ? 7.4 : 6.2,
+      retrievabilityPct: idx === 0 ? 64 : 78,
+      lastReviewedAt: new Date(Date.now() - 86400_000 * (idx + 1)).toISOString(),
+      questionPrompt: prompt,
+      missedCriteria: criteria.slice(idx === 0 ? 0 : 1).map((text, ci) => ({
+        index: ci + (idx === 0 ? 0 : 1),
+        text,
+        clearedLater: false,
+      })),
+      weaknessScore: idx === 0 ? 84 : 48,
+    };
+  });
+
+  return {
+    totalWeakConcepts: items.length,
+    totalMissedCriteria: items.reduce((acc, i) => acc + i.missedCriteria.length, 0),
+    totalLapses: items.reduce((acc, i) => acc + i.lapses, 0),
+    items,
+  };
 }
 
