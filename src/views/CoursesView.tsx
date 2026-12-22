@@ -206,6 +206,32 @@ export function CoursesView({
     void loadConceptsForLesson(selectedLessonId);
   }, [selectedLessonId, loadConceptsForLesson]);
 
+  // Auto-refresh courses & active lesson when external desktop AI apps write via External MCP
+  useEffect(() => {
+    const refreshLive = () => {
+      void loadCoursesAndDetail();
+      if (selectedLessonId) {
+        void loadConceptsForLesson(selectedLessonId);
+      }
+    };
+    window.addEventListener('focus', refreshLive);
+    let unlisten: (() => void) | null = null;
+    if (isTauriRuntime()) {
+      void import('@tauri-apps/api/event')
+        .then(({ listen }) => listen('external-mcp-data-changed', refreshLive))
+        .then((fn) => {
+          unlisten = fn;
+        })
+        .catch(() => {
+          // ignore
+        });
+    }
+    return () => {
+      window.removeEventListener('focus', refreshLive);
+      unlisten?.();
+    };
+  }, [loadCoursesAndDetail, loadConceptsForLesson, selectedLessonId]);
+
   const refreshAll = async (targetCourseId?: string | null) => {
     await loadCoursesAndDetail(targetCourseId);
     if (selectedLessonId) {

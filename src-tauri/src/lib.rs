@@ -2,23 +2,25 @@ mod ai;
 mod archive;
 mod commands;
 mod consolidation;
-mod db;
+pub mod db;
 #[cfg(test)]
 mod e2e_tests;
-mod error;
+pub mod error;
+pub mod external_mcp;
 mod gamification;
 mod ingestion;
 mod lesson_engine;
-mod models;
+pub mod models;
 mod native_tts;
 mod voice;
 
 use std::sync::Arc;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 use crate::ai::kokoro_proxy::KokoroProxyManager;
 use crate::ai::mcp_server::EmbeddedMcpManager;
 use crate::db::Database;
+use crate::external_mcp::http_server::ExternalMcpManager;
 use crate::native_tts::NativeKokoroManager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -46,10 +48,25 @@ pub fn run() {
             );
 
             let mcp_manager = EmbeddedMcpManager::new(Arc::clone(&database));
+            let external_mcp = Arc::new(ExternalMcpManager::new(Arc::clone(&database)));
             let kokoro_proxy = KokoroProxyManager::new(kokoro_cache_dir.clone());
             let native_kokoro = Arc::new(NativeKokoroManager::new(kokoro_cache_dir));
+
+            // Boot dedicated External Authoring MCP HTTP server cleanly on startup (isolated from internal AI MCP!)
+            let ext_for_boot = Arc::clone(&external_mcp);
+            let app_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                ext_for_boot
+                    .set_mutation_callback(Arc::new(move || {
+                        let _ = app_handle.emit("external-mcp-data-changed", ());
+                    }))
+                    .await;
+                let _ = ext_for_boot.sync_with_db_config().await;
+            });
+
             app.manage(database);
             app.manage(mcp_manager);
+            app.manage(external_mcp);
             app.manage(kokoro_proxy);
             app.manage(native_kokoro);
             Ok(())
@@ -118,6 +135,12 @@ pub fn run() {
             commands::update_avatar_config,
             commands::get_profile_stats,
             commands::dismiss_streak_freeze_notice,
+            commands::get_external_mcp_status,
+            commands::update_external_mcp_config,
+            commands::rotate_external_mcp_token,
+            commands::list_desktop_mcp_integrations,
+            commands::install_desktop_mcp_integration,
+            commands::uninstall_desktop_mcp_integration,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Explainee desktop application");

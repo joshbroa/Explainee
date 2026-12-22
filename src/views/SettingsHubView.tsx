@@ -8,6 +8,7 @@ import {
   Key,
   Mic,
   MicOff,
+  Plug,
   RefreshCw,
   SlidersHorizontal,
   Square,
@@ -31,6 +32,7 @@ import {
   toggleSpeakNarration,
   VoicePlaybackState,
 } from '../audio/voice';
+import { ExternalMcpSettingsPanel } from '../components/settings/ExternalMcpSettingsPanel';
 import {
   detectCliProviders,
   discoverLocalRuntimeModels,
@@ -119,7 +121,9 @@ export function SettingsHubView({
   onBootstrapChange,
   onUpdatePreferences,
 }: SettingsHubViewProps) {
-  const [section, setSection] = useState<'providers' | 'voice' | 'sfx' | 'vault'>('providers');
+  const [section, setSection] = useState<
+    'providers' | 'external_mcp' | 'voice' | 'sfx' | 'vault'
+  >('providers');
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
   // AI provider state
@@ -278,6 +282,7 @@ export function SettingsHubView({
 
   const categories = [
     { id: 'providers' as const, label: 'AI Providers (Tier 1–3)', icon: Terminal },
+    { id: 'external_mcp' as const, label: 'External AI Apps (MCP)', icon: Plug },
     { id: 'voice' as const, label: 'Voice & Audio (TTS / STT)', icon: Volume2 },
     { id: 'sfx' as const, label: 'SFX & Animations', icon: SlidersHorizontal },
     { id: 'vault' as const, label: 'Identity & Local Vault', icon: Database },
@@ -326,6 +331,12 @@ export function SettingsHubView({
         </header>
 
         <div className="flex-1 min-h-0 overflow-y-auto p-6">
+          {section === 'external_mcp' && (
+            <div className="max-w-4xl">
+              <ExternalMcpSettingsPanel onFlashSaved={flashSaved} />
+            </div>
+          )}
+
           {section === 'providers' && (
             <div className="max-w-3xl space-y-6">
               {/* Active Provider Banner + Health Check */}
