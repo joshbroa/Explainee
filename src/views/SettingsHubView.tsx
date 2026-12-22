@@ -742,8 +742,8 @@ export function SettingsHubView({
                     [
                       {
                         id: 'builtin_kokoro' as TtsProviderId,
-                        name: 'Built-In Kokoro-82M Neural TTS (Recommended · Zero Setup)',
-                        note: 'Runs natively inside Explainee (WebGPU/WASM) — downloads ~86 MB once & caches locally',
+                        name: 'Built-In Kokoro-82M Neural TTS (Native Rust · Zero Setup)',
+                        note: 'Runs natively in Rust via multi-threaded ONNX Runtime — downloads ~86 MB once & caches locally',
                       },
                       {
                         id: 'local_kokoro' as TtsProviderId,

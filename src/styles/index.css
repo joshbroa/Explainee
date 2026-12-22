@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@import 'katex/dist/katex.min.css';
 @import './tokens.css';
 
 @layer base {
@@ -51,6 +52,16 @@
 .font-mono-tabular {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+}
+
+.katex-nordic-block .katex-display {
+  margin: 0.25rem 0;
+  font-size: 1.75rem;
+  color: var(--text-primary);
+}
+
+.katex-nordic-inline .katex {
+  font-size: 1.05em;
 }
 
 /* Global reduced / minimal motion classes driven by user Animation Intensity setting */

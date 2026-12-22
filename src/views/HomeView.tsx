@@ -7,7 +7,6 @@ import {
   Flame,
   Gem,
   Layers,
-  Package,
   Plus,
   Shield,
   Volume2,
@@ -15,6 +14,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { sfx } from '../audio/sfx';
+import { ChestArtwork } from '../components/gamification/ChestArtwork';
 import { ChessRatingGlyph } from '../components/teaching/ChessRatingGlyph';
 import {
   dismissStreakFreezeNotice,
@@ -141,7 +141,7 @@ export function HomeView({
                 }}
                 className={`h-8 px-3 inline-flex items-center gap-1.5 text-[12px] font-semibold shrink-0 cursor-pointer ${NORDIC.primaryBtn}`}
               >
-                <Package className="w-3.5 h-3.5" />
+                <ChestArtwork variant="daily" size={20} className="shrink-0" />
                 <span>
                   Claim Chest
                   {gamification.pendingChests.length > 1

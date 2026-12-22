@@ -25,6 +25,15 @@ const SHORTCUT_GROUPS: Array<{
     ],
   },
   {
+    title: 'Animated Explainer Player (Learn Mode)',
+    items: [
+      { keys: ['Space'], label: 'Play or pause the animated explainer video' },
+      { keys: ['←'], label: 'Step back to the previous segment' },
+      { keys: ['→'], label: 'Advance to the next segment' },
+      { keys: ['T'], label: 'Toggle Theater Mode (hide / show Transcript)' },
+    ],
+  },
+  {
     title: 'Teaching Arena & Whiteboard',
     items: [
       { keys: ['Alt', 'W'], label: 'Expand / swap Whiteboard and Student Chat' },

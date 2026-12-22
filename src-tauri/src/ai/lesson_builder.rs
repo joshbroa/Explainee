@@ -33,7 +33,117 @@ pub struct GeneratedLessonResult {
     pub context_assets_used: usize,
 }
 
+fn slide_visual_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "kind": {
+                "type": "string",
+                "enum": [
+                    "mechanism",
+                    "interactive_graph",
+                    "equation_walkthrough",
+                    "compare_matrix",
+                    "timeline_sequence",
+                    "layered_anatomy"
+                ]
+            },
+            "caption": { "type": "string" },
+            "nodes": { "type": "array" },
+            "edges": { "type": "array" },
+            "xLabel": { "type": "string" },
+            "yLabel": { "type": "string" },
+            "xMin": { "type": "number" },
+            "xMax": { "type": "number" },
+            "yMin": { "type": "number" },
+            "yMax": { "type": "number" },
+            "showFringeStrip": { "type": "boolean" },
+            "params": { "type": "array" },
+            "curves": { "type": "array" },
+            "markers": { "type": "array" },
+            "readoutFormula": { "type": "string" },
+            "readoutLabel": { "type": "string" },
+            "readoutUnit": { "type": "string" },
+            "formulaDisplay": { "type": "string" },
+            "terms": { "type": "array" },
+            "workedSubstitution": { "type": "string" },
+            "columns": { "type": "array" },
+            "stages": { "type": "array" },
+            "conservedNote": { "type": "string" },
+            "layers": { "type": "array" },
+            "layerStyle": { "type": "string" }
+        },
+        "required": ["kind"]
+    })
+}
+
+fn slide_item_schema() -> Value {
+    let visual = slide_visual_schema();
+    let beat = json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string" },
+            "label": { "type": "string" },
+            "headline": { "type": "string" },
+            "explanation": { "type": "string" },
+            "narration": { "type": "string" },
+            "highlightIds": { "type": "array", "items": { "type": "string" } },
+            "paramPreset": { "type": "object" },
+            "callout": { "type": "string" }
+        },
+        "required": ["id", "label", "headline", "explanation", "narration"]
+    });
+    let checkpoint = json!({
+        "type": "object",
+        "properties": {
+            "prompt": { "type": "string" },
+            "options": { "type": "array", "items": { "type": "string" } },
+            "correctIndex": { "type": "integer" },
+            "explanation": { "type": "string" }
+        },
+        "required": ["prompt", "options", "correctIndex", "explanation"]
+    });
+    let deep_dive = json!({
+        "type": "object",
+        "properties": {
+            "intuition": { "type": "string" },
+            "pitfall": { "type": "string" },
+            "workedExample": { "type": "string" }
+        }
+    });
+
+    json!({
+        "type": "object",
+        "properties": {
+            "title": { "type": "string" },
+            "subtitle": { "type": "string" },
+            "keyTakeaway": { "type": "string" },
+            "visual": visual,
+            "beats": { "type": "array", "items": beat },
+            "checkpoint": checkpoint,
+            "deepDive": deep_dive,
+            "steps": { "type": "array", "items": { "type": "string" } },
+            "diagramCaption": { "type": "string" },
+            "narrationScript": { "type": "string" },
+            "references": { "type": "array" }
+        },
+        "required": ["title", "visual", "beats", "steps", "narrationScript"]
+    })
+}
+
 fn lesson_builder_schema() -> Value {
+    let slide_item = slide_item_schema();
+    let question_item = json!({
+        "type": "object",
+        "properties": {
+            "prompt": { "type": "string" },
+            "marks": { "type": "integer" },
+            "sourceLabel": { "type": "string" },
+            "criteria": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["prompt", "marks", "criteria"]
+    });
+
     json!({
         "type": "object",
         "properties": {
@@ -45,35 +155,10 @@ fn lesson_builder_schema() -> Value {
                     "properties": {
                         "title": { "type": "string" },
                         "teachingGoal": { "type": "string" },
-                        "slides": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "title": { "type": "string" },
-                                    "steps": { "type": "array", "items": { "type": "string" } },
-                                    "diagramCaption": { "type": "string" },
-                                    "narrationScript": { "type": "string" },
-                                    "references": { "type": "array" }
-                                },
-                                "required": ["title", "steps", "narrationScript"]
-                            }
-                        },
+                        "slides": { "type": "array", "items": slide_item },
                         "studentPromptContext": { "type": "string" },
                         "mentorPromptContext": { "type": "string" },
-                        "questionBank": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "prompt": { "type": "string" },
-                                    "marks": { "type": "integer" },
-                                    "sourceLabel": { "type": "string" },
-                                    "criteria": { "type": "array", "items": { "type": "string" } }
-                                },
-                                "required": ["prompt", "marks", "criteria"]
-                            }
-                        }
+                        "questionBank": { "type": "array", "items": question_item }
                     },
                     "required": ["title", "teachingGoal", "slides", "studentPromptContext", "mentorPromptContext", "questionBank"]
                 }
@@ -185,10 +270,22 @@ pub async fn run_autonomous_lesson_builder(
 
     let system_prompt = "You are the Explainee Autonomous Lesson Builder Agent. \
 Produce a strict JSON object matching the provided JSON Schema containing ordered concepts, \
-animated step-reveal slide decks with synced TTS narration scripts and clickable references, \
+rich interactive visual explainer scenes (designed like a 3Blue1Brown / Brilliant.org narrated visual video), \
 exam-style questions with explicit mark-scheme criteria (prioritizing uploaded past papers), \
 and SPOILER-FREE mentor teaching goals (never include mark-scheme formulas or answer terms in teachingGoal). \
-IMPORTANT FOR `questionBank[].prompt`: Write EVERY question naturally inside a genuine peer-tutoring narrative where a fellow student is asking the learner for help, NEVER as a dry imperative exam command. \
+\n\nINTERACTIVE VISUAL EXPLAINER DESIGN RULES FOR `slides[]` (produce 2 distinct, in-depth scenes per concept): \
+- Vary `visual.kind` across scenes to match the pedagogy: \
+  1) `mechanism`: animated causal node-edge diagram (`nodes`: [{id, label, sublabel, detail, x (15..85), y (22..78), tone}], `edges`: [{id, from, to, label, animated: true}]). \
+  2) `interactive_graph`: live slider-driven SVG plot (`xLabel`, `yLabel`, `xMin`, `xMax`, `yMin`, `yMax`, optional `showFringeStrip` for wave/intensity patterns, `params`: [{key, label, symbol, unit, min, max, step, defaultValue}], `curves`: [{id, label, expression, tone}] using safe math syntax like `cos(pi * d * x / lambda)^2` or `a * exp(-k * x)` with variable `x` and param keys, `markers`: [{id, xExpr, label}], optional `readoutFormula`/`readoutLabel`/`readoutUnit`). \
+  3) `equation_walkthrough`: interactive formula anatomy (`formulaDisplay`, `terms`: [{id, symbol, name, unit, role, increaseEffect, tone}], `workedSubstitution`). \
+  4) `compare_matrix`: side-by-side boundary-case comparison (`columns`: [{id, title, tag, summary, metrics: [{label, value (0..100), display}], bullets, tone}]). \
+  5) `timeline_sequence`: 3-4 stage animated causal process (`stages`: [{id, stepLabel, title, summary, stateBadge, tone}], `conservedNote`). \
+  6) `layered_anatomy`: stacked or concentric layers (`layers`: [{id, label, summary, detail, metric, tone}], `layerStyle`: \"stacked\" | \"concentric\"). \
+- For EVERY scene, provide 3-4 synchronized `beats`: each beat must have `id`, short `label`, `headline`, deep `explanation`, natural spoken `narration` (1-2 conversational sentences in pure spoken English with NO raw LaTeX backslashes so TTS reads naturally), `highlightIds` matching the exact visual element IDs to spotlight on that beat, optional `paramPreset` (for `interactive_graph` beats that demonstrate sliding a parameter), and optional short `callout`. \
+- MATH & LATEX FORMATTING: Use clean KaTeX LaTeX in `formulaDisplay` (e.g. `f'(x) = \\lim_{h \\to 0} \\frac{f(x+h) - f(x)}{h}`) and `terms[].symbol` (e.g. `\\lim_{h \\to 0}`), and wrap inline formulas in `explanation`, `workedSubstitution`, `checkpoint`, and `deepDive` inside `$...$` delimiters so they render crisply with KaTeX. NEVER put LaTeX backslashes inside `narration`. \
+- Include a thoughtful `checkpoint` (Pause & Predict multiple-choice prediction with 3-4 options, `correctIndex`, and clear `explanation`) and `deepDive` (`intuition`, `pitfall`, `workedExample`) on every scene so the learning section is genuinely deep and interactive! \
+- Also populate `steps` (mirroring beat explanations) and `narrationScript` (joining beat narrations) for compatibility. \
+\n\nIMPORTANT FOR `questionBank[].prompt`: Write EVERY question naturally inside a genuine peer-tutoring narrative where a fellow student is asking the learner for help, NEVER as a dry imperative exam command. \
 CRITICAL VARIATION RULE: Every single concept's question MUST have a completely unique, organic opening and phrasing — NEVER reuse a stock template like \"I'm stuck on a problem...\" across questions! Vary how the student brings it up (e.g., puzzling over a counter-intuitive result, asking why a specific scenario behaves a certain way, sharing where they got tangled mid-calculation, or wondering how to approach a particular problem).";
 
     let llm_resp = provider
@@ -202,7 +299,7 @@ CRITICAL VARIATION RULE: Every single concept's question MUST have a completely 
             json_schema: Some(lesson_builder_schema()),
             session_id: None,
             mcp_config_json,
-            max_tokens: Some(4096),
+            max_tokens: Some(8192),
         })
         .await?;
 

@@ -30,6 +30,7 @@ use crate::models::{
     UpdateContextAssetKindInput, UpdateCourseInput, UpdateLessonInput, UpdatePreferencesInput,
     UpdateTopicInput,
 };
+use crate::native_tts::NativeKokoroManager;
 use crate::voice::{
     synthesize_tts, transcribe_stt, SynthesizeTtsInput, SynthesizeTtsResult, TranscribeSttInput,
     TranscribeSttResult,
@@ -156,12 +157,14 @@ pub async fn generate_lesson_autonomously(
 #[tauri::command]
 pub async fn synthesize_tts_audio(
     db: State<'_, Arc<Database>>,
+    native_kokoro: State<'_, Arc<NativeKokoroManager>>,
     input: SynthesizeTtsInput,
 ) -> AppResult<SynthesizeTtsResult> {
     let bootstrap = db.get_bootstrap_state()?;
     let cfg = AiProviderConfig::from_json_str(&bootstrap.settings.ai_config_json);
     synthesize_tts(
         db.app_data_dir(),
+        &native_kokoro,
         &cfg,
         &bootstrap.settings.tts_provider,
         &bootstrap.settings.tts_voice_id,
@@ -169,6 +172,15 @@ pub async fn synthesize_tts_audio(
         input,
     )
     .await
+}
+
+#[tauri::command]
+pub async fn warm_up_native_tts(
+    db: State<'_, Arc<Database>>,
+    native_kokoro: State<'_, Arc<NativeKokoroManager>>,
+) -> AppResult<String> {
+    let bootstrap = db.get_bootstrap_state()?;
+    native_kokoro.warm_up(&bootstrap.settings.tts_voice_id).await
 }
 
 #[tauri::command]

@@ -24,7 +24,10 @@ import {
   TIMER_STAGES,
   TimerStageId,
 } from '../components/teaching/StudentChatPane';
-import { TeachingMentorPane } from '../components/teaching/TeachingMentorPane';
+import {
+  PendingMentorMessage,
+  TeachingMentorPane,
+} from '../components/teaching/TeachingMentorPane';
 import {
   WhiteboardHandle,
   WhiteboardPane,
@@ -67,6 +70,21 @@ interface ConsolidationViewProps {
   onNavigateCourses: () => void;
 }
 
+const CONSOLIDATION_RIGHT_SPLIT_KEY = 'explainee_arena_right_split_pct_v1';
+
+function readConsolidationRightSplitPct(): number {
+  try {
+    const raw = window.localStorage.getItem(CONSOLIDATION_RIGHT_SPLIT_KEY);
+    if (raw) {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed >= 22 && parsed <= 78) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return 54;
+}
+
 export function ConsolidationView({
   profile,
   settings,
@@ -85,10 +103,17 @@ export function ConsolidationView({
 
   // Optimistic outgoing messages
   const [pendingStudentMsg, setPendingStudentMsg] = useState<PendingStudentMessage | null>(null);
-  const [pendingMentorText, setPendingMentorText] = useState<string | null>(null);
+  const [pendingMentorMsg, setPendingMentorMsg] = useState<PendingMentorMessage | null>(null);
 
-  // Dual-Agent Teaching Arena Swap Focus + Whiteboard state (1:1 with LessonRunnerView)
+  // Dual-Agent Teaching Arena Swap Focus + Whiteboard + Draggable Right Split (1:1 with LessonRunnerView)
   const [swappedFocus, setSwappedFocus] = useState(false);
+  const [rightSplitPct, setRightSplitPct] = useState<number>(() =>
+    readConsolidationRightSplitPct(),
+  );
+  const [isDraggingSplit, setIsDraggingSplit] = useState(false);
+  const rightColRef = useRef<HTMLDivElement | null>(null);
+  const [studentDraft, setStudentDraft] = useState('');
+  const [mentorDraft, setMentorDraft] = useState('');
   const [strokes, setStrokes] = useState<WhiteboardStroke[]>([]);
   const [boardNotice, setBoardNotice] = useState<string | null>(null);
   const whiteboardRef = useRef<WhiteboardHandle | null>(null);
@@ -163,9 +188,11 @@ export function ConsolidationView({
         setSession(created);
         setInArena(true);
         setSwappedFocus(false);
+        setStudentDraft('');
+        setMentorDraft('');
         setStrokes([]);
         setPendingStudentMsg(null);
-        setPendingMentorText(null);
+        setPendingMentorMsg(null);
         const first = created.activeItem;
         if (first) {
           setSelectedConceptId(first.conceptId);
@@ -207,8 +234,10 @@ export function ConsolidationView({
     setTimerStage(activeItem.timerStage);
     setSecondsLeft(activeItem.timerSecondsLeft);
     setStrokes([]);
+    setStudentDraft('');
+    setMentorDraft('');
     setPendingStudentMsg(null);
-    setPendingMentorText(null);
+    setPendingMentorMsg(null);
     setBoardNotice(null);
     stopSpeaking();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -347,6 +376,7 @@ export function ConsolidationView({
     if (!session || !activeItem) return false;
     const snapshotPng = whiteboardRef.current?.exportSnapshotPngBase64() ?? null;
     const strokesJson = whiteboardRef.current?.exportStrokesJson() ?? null;
+    if (!text.trim() && !snapshotPng) return false;
     const availableGems = showGemTimer ? TIMER_STAGES[timerStage].gems : 0;
 
     setPendingStudentMsg({ text, whiteboardPreviewDataUrl: snapshotPng });
@@ -409,12 +439,41 @@ export function ConsolidationView({
     }
   };
 
+  const handleStartSplitDrag = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDraggingSplit(true);
+    const onMove = (ev: PointerEvent) => {
+      const col = rightColRef.current;
+      if (!col) return;
+      const rect = col.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      const pct = Math.max(22, Math.min(78, ((ev.clientY - rect.top) / rect.height) * 100));
+      const rounded = Math.round(pct * 10) / 10;
+      setRightSplitPct(rounded);
+      try {
+        window.localStorage.setItem(CONSOLIDATION_RIGHT_SPLIT_KEY, String(rounded));
+      } catch {
+        // ignore
+      }
+    };
+    const onUp = () => {
+      setIsDraggingSplit(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }, []);
+
   const handleSendMentorMessage = async (text: string): Promise<boolean> => {
     if (!session || !activeItem) return false;
     const snapshotPng = whiteboardRef.current?.exportSnapshotPngBase64() ?? null;
     const strokesJson = whiteboardRef.current?.exportStrokesJson() ?? null;
+    if (!text.trim() && !snapshotPng) return false;
 
-    setPendingMentorText(text);
+    setPendingMentorMsg({ text, whiteboardPreviewDataUrl: snapshotPng });
     setSendingMentor(true);
     setErrorBanner(null);
     sfx.play('ui_click');
@@ -426,12 +485,12 @@ export function ConsolidationView({
         whiteboardPngBase64: snapshotPng,
         whiteboardStrokesJson: strokesJson,
       });
-      setPendingMentorText(null);
+      setPendingMentorMsg(null);
       sfx.play('ui_click');
       setSession(updated);
       return true;
     } catch (err) {
-      setPendingMentorText(null);
+      setPendingMentorMsg(null);
       setErrorBanner(err instanceof Error ? err.message : String(err));
       return false;
     } finally {
@@ -472,8 +531,10 @@ export function ConsolidationView({
     setSession(null);
     setInArena(false);
     setStrokes([]);
+    setStudentDraft('');
+    setMentorDraft('');
     setPendingStudentMsg(null);
-    setPendingMentorText(null);
+    setPendingMentorMsg(null);
     await loadQueue();
   };
 
@@ -608,6 +669,8 @@ export function ConsolidationView({
         onSendReply={handleSubmitAnswer}
         onAdvanceStep={handleAdvanceItem}
         onLoadWhiteboardSnapshot={handleLoadWhiteboardSnapshot}
+        draft={studentDraft}
+        onDraftChange={setStudentDraft}
       />
     );
 
@@ -644,19 +707,72 @@ export function ConsolidationView({
             {swappedFocus ? whiteboardPane(true) : chatPane(true)}
           </div>
 
-          <div className={`w-[40%] h-full min-w-0 min-h-0 flex flex-col ${NORDIC.rightColGap}`}>
-            <div className="h-[56%] min-h-0 w-full flex flex-col">
+          <div
+            ref={rightColRef}
+            className={`w-[40%] h-full min-w-0 min-h-0 flex flex-col bg-[#E2E8F0] ${
+              isDraggingSplit ? 'select-none' : ''
+            }`}
+          >
+            <div
+              style={{ height: `${rightSplitPct}%` }}
+              className="min-h-0 w-full flex flex-col shrink-0"
+            >
               {swappedFocus ? chatPane(false) : whiteboardPane(false)}
             </div>
-            <div className="h-[44%] min-h-0 w-full flex flex-col">
+
+            <div
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="Resize mentor chat height"
+              aria-valuenow={Math.round(100 - rightSplitPct)}
+              aria-valuemin={22}
+              aria-valuemax={78}
+              tabIndex={0}
+              onPointerDown={handleStartSplitDrag}
+              onDoubleClick={() => {
+                setRightSplitPct(54);
+                try {
+                  window.localStorage.setItem(CONSOLIDATION_RIGHT_SPLIT_KEY, '54');
+                } catch {
+                  // ignore
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setRightSplitPct((p) => Math.max(22, p - 4));
+                } else if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setRightSplitPct((p) => Math.min(78, p + 4));
+                }
+              }}
+              title="Drag up or down to resize Mentor Chat (double-click to reset)"
+              className={`h-2 shrink-0 w-full cursor-row-resize flex items-center justify-center group transition-colors select-none ${
+                isDraggingSplit ? 'bg-[#DBEAFE]' : 'bg-[#F1F5F9] hover:bg-[#E2E8F0]'
+              }`}
+            >
+              <div
+                className={`w-10 h-1 rounded-full transition-colors ${
+                  isDraggingSplit
+                    ? 'bg-[#2563EB]'
+                    : 'bg-[#CBD5E1] group-hover:bg-[#64748B]'
+                }`}
+              />
+            </div>
+
+            <div className="flex-1 min-h-0 w-full flex flex-col">
               <TeachingMentorPane
                 mentorAgentId={profile.activeMentorAgentId}
                 snapshot={teachSnapshot}
                 messages={mentorMessages}
-                pendingUserText={pendingMentorText}
+                pendingUserMessage={pendingMentorMsg}
                 settings={settings}
                 sending={sendingMentor}
+                boardEdited={strokes.length > 0}
+                draft={mentorDraft}
+                onDraftChange={setMentorDraft}
                 onSendMentorMessage={handleSendMentorMessage}
+                onLoadWhiteboardSnapshot={handleLoadWhiteboardSnapshot}
               />
             </div>
           </div>
