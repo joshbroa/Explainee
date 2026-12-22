@@ -14,9 +14,9 @@ use crate::models::{
     xp_required_for_next_level, AddContextAssetBytesInput, AddContextAssetPathInput, AppSettings,
     AvatarConfig, BootstrapState, ConceptRecord, ContextAssetPreview, ContextAssetRecord,
     ContextPageExcerpt, CourseDetail, CourseSummary, CreateConceptInput, CreateCourseInput,
-    CreateLessonInput, CreateTopicInput, LessonRecord, ReorderLessonsInput, TopicRecord,
-    UpdateConceptInput, UpdateContextAssetKindInput, UpdateCourseInput, UpdateLessonInput,
-    UpdatePreferencesInput, UpdateTopicInput, UpdateAiVoiceSettingsInput, UserProfile,
+    CreateLessonInput, CreateTopicInput, ExternalMcpConfigRecord, LessonRecord, ReorderLessonsInput,
+    TopicRecord, UpdateAiVoiceSettingsInput, UpdateConceptInput, UpdateContextAssetKindInput,
+    UpdateCourseInput, UpdateLessonInput, UpdatePreferencesInput, UpdateTopicInput, UserProfile,
     WorkspaceCounts,
 };
 
@@ -51,6 +51,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 5,
         name: "005_gamification_activity",
         sql: include_str!("../migrations/005_gamification_activity.sql"),
+    },
+    Migration {
+        version: 6,
+        name: "006_external_mcp_and_tags",
+        sql: include_str!("../migrations/006_external_mcp_and_tags.sql"),
     },
 ];
 
@@ -104,6 +109,7 @@ impl Database {
         let conn = self.lock_conn()?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
+             PRAGMA busy_timeout = 5000;
              PRAGMA synchronous = NORMAL;
              PRAGMA foreign_keys = ON;
              CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -177,6 +183,14 @@ impl Database {
             "INSERT OR IGNORE INTO unlocked_items (item_id, item_category, unlocked_at)
              VALUES ('coach_vera', 'mentor_agent', ?1)",
             params![now],
+        )?;
+
+        let default_ext_token = format!("exp_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        conn.execute(
+            "INSERT OR IGNORE INTO external_mcp_config (
+                id, enabled, port, bearer_token, require_auth, updated_at
+             ) VALUES (1, 1, 14280, ?1, 1, ?2)",
+            params![default_ext_token, now],
         )?;
 
         Ok(())
@@ -373,12 +387,12 @@ impl Database {
     pub fn list_courses(&self) -> AppResult<Vec<CourseSummary>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
-            "SELECT id, title, description, accent_color, sort_order, created_at, updated_at
+            "SELECT id, title, description, accent_color, tags_json, sort_order, created_at, updated_at
              FROM courses
              ORDER BY sort_order ASC, created_at DESC",
         )?;
 
-        let ids_and_meta: Vec<(String, String, String, String, i64, String, String)> = stmt
+        let ids_and_meta: Vec<(String, String, String, String, String, i64, String, String)> = stmt
             .query_map([], |row| {
                 Ok((
                     row.get(0)?,
@@ -388,12 +402,13 @@ impl Database {
                     row.get(4)?,
                     row.get(5)?,
                     row.get(6)?,
+                    row.get(7)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
         let mut results = Vec::with_capacity(ids_and_meta.len());
-        for (id, title, description, accent_color, sort_order, created_at, updated_at) in
+        for (id, title, description, accent_color, tags_json, sort_order, created_at, updated_at) in
             ids_and_meta
         {
             results.push(Self::build_course_summary(
@@ -402,6 +417,7 @@ impl Database {
                 title,
                 description,
                 accent_color,
+                Self::parse_tags(&tags_json),
                 sort_order,
                 created_at,
                 updated_at,
@@ -444,6 +460,7 @@ impl Database {
             title.to_string(),
             description,
             accent_color,
+            vec![],
             next_order,
             now.clone(),
             now,
@@ -456,7 +473,7 @@ impl Database {
 
         let existing = conn
             .query_row(
-                "SELECT title, description, accent_color, sort_order, created_at
+                "SELECT title, description, accent_color, tags_json, sort_order, created_at
                  FROM courses WHERE id = ?1",
                 params![input.id],
                 |row| {
@@ -464,8 +481,9 @@ impl Database {
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
                         row.get::<_, String>(2)?,
-                        row.get::<_, i64>(3)?,
-                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, String>(5)?,
                     ))
                 },
             )
@@ -504,8 +522,9 @@ impl Database {
             title,
             description,
             accent_color,
-            existing.3,
+            Self::parse_tags(&existing.3),
             existing.4,
+            existing.5,
             now,
         )
     }
@@ -531,7 +550,7 @@ impl Database {
         let conn = self.lock_conn()?;
         let row = conn
             .query_row(
-                "SELECT id, title, description, accent_color, sort_order, created_at, updated_at
+                "SELECT id, title, description, accent_color, tags_json, sort_order, created_at, updated_at
                  FROM courses WHERE id = ?1",
                 params![course_id],
                 |r| {
@@ -540,9 +559,10 @@ impl Database {
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
                         r.get::<_, String>(3)?,
-                        r.get::<_, i64>(4)?,
-                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, i64>(5)?,
                         r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
                     ))
                 },
             )
@@ -550,7 +570,15 @@ impl Database {
             .ok_or_else(|| AppError::Validation(format!("Course '{course_id}' not found")))?;
 
         let course = Self::build_course_summary(
-            &conn, row.0, row.1, row.2, row.3, row.4, row.5, row.6,
+            &conn,
+            row.0,
+            row.1,
+            row.2,
+            row.3,
+            Self::parse_tags(&row.4),
+            row.5,
+            row.6,
+            row.7,
         )?;
         let topics = Self::query_topics(&conn, course_id)?;
         let lessons = Self::query_lessons(&conn, course_id)?;
@@ -562,6 +590,108 @@ impl Database {
             lessons,
             assets,
         })
+    }
+
+    pub fn set_course_tags(&self, course_id: &str, tags: Vec<String>) -> AppResult<CourseSummary> {
+        let normalized = Self::normalize_tags(tags);
+        let tags_json = serde_json::to_string(&normalized)?;
+        let now = Utc::now().to_rfc3339();
+        let conn = self.lock_conn()?;
+        let affected = conn.execute(
+            "UPDATE courses SET tags_json = ?1, updated_at = ?2 WHERE id = ?3",
+            params![tags_json, now, course_id],
+        )?;
+        if affected == 0 {
+            return Err(AppError::Validation(format!("Course '{course_id}' not found")));
+        }
+        drop(conn);
+        Ok(self.get_course_detail(course_id)?.course)
+    }
+
+    pub fn set_lesson_tags(&self, lesson_id: &str, tags: Vec<String>) -> AppResult<LessonRecord> {
+        let normalized = Self::normalize_tags(tags);
+        let tags_json = serde_json::to_string(&normalized)?;
+        let now = Utc::now().to_rfc3339();
+        let conn = self.lock_conn()?;
+        let affected = conn.execute(
+            "UPDATE lessons SET tags_json = ?1, updated_at = ?2 WHERE id = ?3",
+            params![tags_json, now, lesson_id],
+        )?;
+        if affected == 0 {
+            return Err(AppError::Validation(format!("Lesson '{lesson_id}' not found")));
+        }
+        Self::query_lesson_by_id(&conn, lesson_id)
+    }
+
+    // ========================================================================
+    // EXTERNAL AUTHORING MCP CONFIG (ISOLATED FROM INTERNAL AI SETTINGS)
+    // ========================================================================
+
+    pub fn get_external_mcp_config(&self) -> AppResult<ExternalMcpConfigRecord> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT enabled, port, bearer_token, require_auth, updated_at
+             FROM external_mcp_config WHERE id = 1",
+            [],
+            |r| {
+                let port_i64: i64 = r.get(1)?;
+                Ok(ExternalMcpConfigRecord {
+                    enabled: r.get::<_, i64>(0)? != 0,
+                    port: port_i64.clamp(1024, 65535) as u16,
+                    bearer_token: r.get(2)?,
+                    require_auth: r.get::<_, i64>(3)? != 0,
+                    updated_at: r.get(4)?,
+                })
+            },
+        )
+        .map_err(Into::into)
+    }
+
+    pub fn update_external_mcp_config(
+        &self,
+        enabled: Option<bool>,
+        port: Option<u16>,
+        require_auth: Option<bool>,
+    ) -> AppResult<ExternalMcpConfigRecord> {
+        let conn = self.lock_conn()?;
+        let now = Utc::now().to_rfc3339();
+        if let Some(en) = enabled {
+            conn.execute(
+                "UPDATE external_mcp_config SET enabled = ?1, updated_at = ?2 WHERE id = 1",
+                params![if en { 1 } else { 0 }, now],
+            )?;
+        }
+        if let Some(p) = port {
+            if p < 1024 {
+                return Err(AppError::Validation(
+                    "External MCP port must be between 1024 and 65535".into(),
+                ));
+            }
+            conn.execute(
+                "UPDATE external_mcp_config SET port = ?1, updated_at = ?2 WHERE id = 1",
+                params![p as i64, now],
+            )?;
+        }
+        if let Some(req) = require_auth {
+            conn.execute(
+                "UPDATE external_mcp_config SET require_auth = ?1, updated_at = ?2 WHERE id = 1",
+                params![if req { 1 } else { 0 }, now],
+            )?;
+        }
+        drop(conn);
+        self.get_external_mcp_config()
+    }
+
+    pub fn rotate_external_mcp_token(&self) -> AppResult<ExternalMcpConfigRecord> {
+        let conn = self.lock_conn()?;
+        let now = Utc::now().to_rfc3339();
+        let new_token = format!("exp_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        conn.execute(
+            "UPDATE external_mcp_config SET bearer_token = ?1, updated_at = ?2 WHERE id = 1",
+            params![new_token, now],
+        )?;
+        drop(conn);
+        self.get_external_mcp_config()
     }
 
     // ========================================================================
@@ -1259,6 +1389,30 @@ impl Database {
     // INTERNAL QUERY HELPERS
     // ========================================================================
 
+    fn parse_tags(raw: &str) -> Vec<String> {
+        serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
+    }
+
+    fn normalize_tags(raw: Vec<String>) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for item in raw {
+            let cleaned = item.trim().trim_start_matches('#').trim();
+            if cleaned.is_empty() {
+                continue;
+            }
+            let truncated: String = cleaned.chars().take(40).collect();
+            let key = truncated.to_ascii_lowercase();
+            if seen.insert(key) {
+                out.push(truncated);
+                if out.len() >= 16 {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn build_course_summary(
         conn: &Connection,
@@ -1266,6 +1420,7 @@ impl Database {
         title: String,
         description: String,
         accent_color: String,
+        tags: Vec<String>,
         sort_order: i64,
         created_at: String,
         updated_at: String,
@@ -1320,6 +1475,7 @@ impl Database {
             title,
             description,
             accent_color,
+            tags,
             sort_order,
             topics_count,
             lessons_count,
@@ -1359,7 +1515,7 @@ impl Database {
     fn query_lessons(conn: &Connection, course_id: &str) -> AppResult<Vec<LessonRecord>> {
         let mut stmt = conn.prepare(
             "SELECT l.id, l.course_id, l.topic_id, l.title, l.description,
-                    l.estimated_minutes, l.status, l.sort_order, l.created_at, l.updated_at,
+                    l.estimated_minutes, l.status, l.tags_json, l.sort_order, l.created_at, l.updated_at,
                     (SELECT COUNT(*) FROM concepts c WHERE c.lesson_id = l.id) AS concept_count,
                     (SELECT COUNT(*) FROM context_assets a WHERE a.lesson_id = l.id) AS lesson_asset_count
              FROM lessons l
@@ -1368,6 +1524,7 @@ impl Database {
         )?;
         let rows = stmt
             .query_map(params![course_id], |r| {
+                let tags_raw: String = r.get(7)?;
                 Ok(LessonRecord {
                     id: r.get(0)?,
                     course_id: r.get(1)?,
@@ -1376,11 +1533,12 @@ impl Database {
                     description: r.get(4)?,
                     estimated_minutes: r.get(5)?,
                     status: r.get(6)?,
-                    sort_order: r.get(7)?,
-                    created_at: r.get(8)?,
-                    updated_at: r.get(9)?,
-                    concept_count: r.get(10)?,
-                    lesson_asset_count: r.get(11)?,
+                    tags: Self::parse_tags(&tags_raw),
+                    sort_order: r.get(8)?,
+                    created_at: r.get(9)?,
+                    updated_at: r.get(10)?,
+                    concept_count: r.get(11)?,
+                    lesson_asset_count: r.get(12)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1390,13 +1548,14 @@ impl Database {
     fn query_lesson_by_id(conn: &Connection, lesson_id: &str) -> AppResult<LessonRecord> {
         conn.query_row(
             "SELECT l.id, l.course_id, l.topic_id, l.title, l.description,
-                    l.estimated_minutes, l.status, l.sort_order, l.created_at, l.updated_at,
+                    l.estimated_minutes, l.status, l.tags_json, l.sort_order, l.created_at, l.updated_at,
                     (SELECT COUNT(*) FROM concepts c WHERE c.lesson_id = l.id) AS concept_count,
                     (SELECT COUNT(*) FROM context_assets a WHERE a.lesson_id = l.id) AS lesson_asset_count
              FROM lessons l
              WHERE l.id = ?1",
             params![lesson_id],
             |r| {
+                let tags_raw: String = r.get(7)?;
                 Ok(LessonRecord {
                     id: r.get(0)?,
                     course_id: r.get(1)?,
@@ -1405,11 +1564,12 @@ impl Database {
                     description: r.get(4)?,
                     estimated_minutes: r.get(5)?,
                     status: r.get(6)?,
-                    sort_order: r.get(7)?,
-                    created_at: r.get(8)?,
-                    updated_at: r.get(9)?,
-                    concept_count: r.get(10)?,
-                    lesson_asset_count: r.get(11)?,
+                    tags: Self::parse_tags(&tags_raw),
+                    sort_order: r.get(8)?,
+                    created_at: r.get(9)?,
+                    updated_at: r.get(10)?,
+                    concept_count: r.get(11)?,
+                    lesson_asset_count: r.get(12)?,
                 })
             },
         )

@@ -78,6 +78,36 @@ export default function App() {
     void refreshBootstrap();
   }, [refreshBootstrap]);
 
+  // Live auto-refresh whenever an external desktop AI app mutates Explainee's database
+  // (via HTTP MCP event OR via stdio binary when returning focus to Explainee)
+  useEffect(() => {
+    const onFocus = () => {
+      void refreshBootstrap();
+    };
+    window.addEventListener('focus', onFocus);
+
+    let unlisten: (() => void) | null = null;
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      void import('@tauri-apps/api/event')
+        .then(({ listen }) =>
+          listen('external-mcp-data-changed', () => {
+            void refreshBootstrap();
+          }),
+        )
+        .then((fn) => {
+          unlisten = fn;
+        })
+        .catch(() => {
+          // ignore outside Tauri runtime
+        });
+    }
+
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      unlisten?.();
+    };
+  }, [refreshBootstrap]);
+
   // Watch for daily streak increments (+1 day) and pop up a celebratory Daily Chest notice!
   useEffect(() => {
     const currentStreak = bootstrap?.profile.streakCount;

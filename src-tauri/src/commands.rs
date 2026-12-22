@@ -18,6 +18,13 @@ use crate::consolidation::{
 };
 use crate::db::Database;
 use crate::error::AppResult;
+use crate::external_mcp::desktop_clients::{
+    install_desktop_app_mcp, list_desktop_app_integrations, uninstall_desktop_app_mcp,
+};
+use crate::external_mcp::http_server::ExternalMcpManager;
+use crate::external_mcp::{
+    DesktopAppActionResult, DesktopAppIntegration, ExternalMcpStatus, UpdateExternalMcpConfigInput,
+};
 use crate::lesson_engine::{
     self, LessonSessionView, SendMentorMessageInput, SubmitTeachingReplyInput,
     SyncConceptTimerInput,
@@ -581,4 +588,58 @@ pub fn get_profile_stats(
 #[tauri::command]
 pub fn dismiss_streak_freeze_notice(db: State<'_, Arc<Database>>) -> AppResult<()> {
     db.dismiss_streak_freeze_notice()
+}
+
+// --- Milestone 8: Dedicated External Authoring MCP Server & Desktop AI App Connectors ---
+
+#[tauri::command]
+pub async fn get_external_mcp_status(
+    ext_mcp: State<'_, Arc<ExternalMcpManager>>,
+) -> AppResult<ExternalMcpStatus> {
+    ext_mcp.status().await
+}
+
+#[tauri::command]
+pub async fn update_external_mcp_config(
+    ext_mcp: State<'_, Arc<ExternalMcpManager>>,
+    input: UpdateExternalMcpConfigInput,
+) -> AppResult<ExternalMcpStatus> {
+    ext_mcp.update_config(input).await
+}
+
+#[tauri::command]
+pub async fn rotate_external_mcp_token(
+    ext_mcp: State<'_, Arc<ExternalMcpManager>>,
+) -> AppResult<ExternalMcpStatus> {
+    ext_mcp.rotate_token().await
+}
+
+#[tauri::command]
+pub async fn list_desktop_mcp_integrations(
+    ext_mcp: State<'_, Arc<ExternalMcpManager>>,
+    custom_paths: Option<std::collections::HashMap<String, String>>,
+) -> AppResult<Vec<DesktopAppIntegration>> {
+    let status = ext_mcp.status().await?;
+    Ok(list_desktop_app_integrations(
+        &status,
+        custom_paths.as_ref(),
+    ))
+}
+
+#[tauri::command]
+pub async fn install_desktop_mcp_integration(
+    ext_mcp: State<'_, Arc<ExternalMcpManager>>,
+    app_id: String,
+    custom_config_path: Option<String>,
+) -> AppResult<DesktopAppActionResult> {
+    let status = ext_mcp.status().await?;
+    install_desktop_app_mcp(&app_id, &status, custom_config_path.as_deref())
+}
+
+#[tauri::command]
+pub fn uninstall_desktop_mcp_integration(
+    app_id: String,
+    custom_config_path: Option<String>,
+) -> AppResult<DesktopAppActionResult> {
+    uninstall_desktop_app_mcp(&app_id, custom_config_path.as_deref())
 }

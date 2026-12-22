@@ -149,6 +149,7 @@ export interface CourseSummary {
   title: string;
   description: string;
   accentColor: string;
+  tags?: string[];
   sortOrder: number;
   topicsCount: number;
   lessonsCount: number;
@@ -180,6 +181,7 @@ export interface LessonRecord {
   description: string;
   estimatedMinutes: number;
   status: LessonStatus;
+  tags?: string[];
   sortOrder: number;
   conceptCount: number;
   lessonAssetCount: number;
@@ -844,6 +846,55 @@ export interface ProfileStatsDto {
   calendarDays: StreakCalendarDayDto[];
   milestones: LevelMilestoneDto[];
   unlockedItemIds: string[];
+}
+
+export interface ExternalMcpToolSummary {
+  name: string;
+  category: string;
+  description: string;
+}
+
+export interface ExternalMcpStatus {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  endpointUrl: string;
+  bearerToken: string;
+  requireAuth: boolean;
+  stdioCommand: string;
+  stdioBinaryExists: boolean;
+  dataDir: string;
+  requestsHandled: number;
+  lastActivityAt: string | null;
+  bindError: string | null;
+  tools: ExternalMcpToolSummary[];
+}
+
+export interface UpdateExternalMcpConfigInput {
+  enabled?: boolean;
+  port?: number;
+  requireAuth?: boolean;
+}
+
+export interface DesktopAppIntegration {
+  id: string;
+  name: string;
+  subtitle: string;
+  transport: 'stdio' | 'http' | string;
+  supportsOneClick: boolean;
+  detected: boolean;
+  connected: boolean;
+  configPath: string | null;
+  configSnippet: string;
+  setupInstructions: string;
+}
+
+export interface DesktopAppActionResult {
+  appId: string;
+  connected: boolean;
+  configPath: string | null;
+  message: string;
+  restartHint: string;
 }
 
 export const DEFAULT_AVATAR_CONFIG: AvatarConfig = {

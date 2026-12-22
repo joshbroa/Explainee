@@ -119,6 +119,8 @@ pub struct CourseSummary {
     pub title: String,
     pub description: String,
     pub accent_color: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub sort_order: i64,
     pub topics_count: i64,
     pub lessons_count: i64,
@@ -154,6 +156,8 @@ pub struct LessonRecord {
     pub description: String,
     pub estimated_minutes: i64,
     pub status: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub sort_order: i64,
     pub concept_count: i64,
     pub lesson_asset_count: i64,
@@ -338,6 +342,16 @@ pub struct ImportArchiveResult {
     pub lessons_imported: i64,
     pub concepts_imported: i64,
     pub assets_imported: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalMcpConfigRecord {
+    pub enabled: bool,
+    pub port: u16,
+    pub bearer_token: String,
+    pub require_auth: bool,
+    pub updated_at: String,
 }
 
 /// Progressive levelling curve: floor(100 * Level^1.35)

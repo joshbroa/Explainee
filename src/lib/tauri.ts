@@ -25,6 +25,10 @@ import {
   CreateLessonInput,
   CreateTopicInput,
   DEFAULT_AVATAR_CONFIG,
+  DesktopAppActionResult,
+  DesktopAppIntegration,
+  ExternalMcpStatus,
+  ExternalMcpToolSummary,
   FsrsOutcome,
   GamificationStateDto,
   GeneratedLessonResult,
@@ -52,6 +56,7 @@ import {
   UpdateAiVoiceSettingsInput,
   UpdateConceptInput,
   UpdateCourseInput,
+  UpdateExternalMcpConfigInput,
   UpdateLessonInput,
   UpdatePreferencesInput,
   UpdateTopicInput,
@@ -3776,5 +3781,318 @@ export async function dismissStreakFreezeNotice(): Promise<void> {
   const g = readBrowserGamification();
   g.streakFreezeNotice = null;
   writeBrowserGamification(g);
+}
+
+// ============================================================================
+// MILESTONE 8 — DEDICATED EXTERNAL AUTHORING MCP SERVER & DESKTOP APP CONNECTORS
+// ============================================================================
+
+const BROWSER_EXT_MCP_KEY = 'explainee_browser_ext_mcp_v1';
+
+interface BrowserExternalMcpState {
+  enabled: boolean;
+  port: number;
+  bearerToken: string;
+  requireAuth: boolean;
+  connectedApps: string[];
+}
+
+const PREVIEW_EXTERNAL_MCP_TOOLS: ExternalMcpToolSummary[] = [
+  { name: 'get_authoring_guide', category: 'Guide', description: 'Read Explainee slide visual engines, KaTeX math rules, and Feynman mark-scheme schema.' },
+  { name: 'list_courses', category: 'Courses', description: 'List all courses with IDs, descriptions, tags, and counts.' },
+  { name: 'get_course_detail', category: 'Courses', description: 'Inspect course metadata, tags, topics, lessons, and Context Vault assets.' },
+  { name: 'create_course', category: 'Courses', description: 'Create a new course with description, accentColor, and tags.' },
+  { name: 'update_course', category: 'Courses', description: 'Update a course title, description, accentColor, or tags.' },
+  { name: 'delete_course', category: 'Courses', description: 'Delete a course and its contents.' },
+  { name: 'create_topic', category: 'Topics & Tags', description: 'Create an optional syllabus topic/unit inside a course.' },
+  { name: 'update_topic', category: 'Topics & Tags', description: 'Update a topic title or description.' },
+  { name: 'delete_topic', category: 'Topics & Tags', description: 'Delete a topic while preserving its lessons.' },
+  { name: 'set_tags', category: 'Topics & Tags', description: 'Set searchable tags on a course or lesson.' },
+  { name: 'list_context_assets', category: 'Context Vault', description: 'List Context Vault files for a course or lesson.' },
+  { name: 'read_context_asset', category: 'Context Vault', description: 'Read extracted page/slide excerpts from a Context Vault asset.' },
+  { name: 'add_context_note', category: 'Context Vault', description: 'Save Markdown/text notes, specs, or mark schemes directly into Context Vault.' },
+  { name: 'add_context_file', category: 'Context Vault', description: 'Ingest a local PDF, PPTX, DOCX, MD, TXT, or image file from disk.' },
+  { name: 'delete_context_asset', category: 'Context Vault', description: 'Delete a Context Vault asset.' },
+  { name: 'create_lesson', category: 'Lessons', description: 'Create a draft or ready lesson with optional topicId and tags.' },
+  { name: 'update_lesson', category: 'Lessons', description: 'Update lesson metadata, topic assignment, tags, or status.' },
+  { name: 'delete_lesson', category: 'Lessons', description: 'Delete a lesson and its concepts.' },
+  { name: 'reorder_lessons', category: 'Lessons', description: 'Set exact lesson display order inside a course.' },
+  { name: 'author_complete_lesson', category: 'Lessons', description: 'Create a complete ready-to-play lesson + all concepts, animated slides, prompts & mark schemes in one call.' },
+  { name: 'list_lesson_concepts', category: 'Concepts & Slides', description: 'Read all ordered concepts, parsed slides, prompts & question banks.' },
+  { name: 'create_concept', category: 'Concepts & Slides', description: 'Add a concept with teachingGoal, slides, prompts & questionBank.' },
+  { name: 'update_concept', category: 'Concepts & Slides', description: 'Update title, teachingGoal, slides, prompts, or questionBank.' },
+  { name: 'delete_concept', category: 'Concepts & Slides', description: 'Delete a concept from a lesson.' },
+];
+
+function readBrowserExtMcp(): BrowserExternalMcpState {
+  try {
+    const raw = window.localStorage.getItem(BROWSER_EXT_MCP_KEY);
+    if (raw) return JSON.parse(raw) as BrowserExternalMcpState;
+  } catch {
+    // ignore
+  }
+  const seeded: BrowserExternalMcpState = {
+    enabled: true,
+    port: 14280,
+    bearerToken: `exp_${makeUuid().replace(/-/g, '')}${makeUuid().replace(/-/g, '').slice(0, 16)}`,
+    requireAuth: true,
+    connectedApps: [],
+  };
+  writeBrowserExtMcp(seeded);
+  return seeded;
+}
+
+function writeBrowserExtMcp(state: BrowserExternalMcpState): void {
+  try {
+    window.localStorage.setItem(BROWSER_EXT_MCP_KEY, JSON.stringify(state));
+  } catch {
+    // ignore
+  }
+}
+
+function buildBrowserExternalMcpStatus(s: BrowserExternalMcpState): ExternalMcpStatus {
+  return {
+    enabled: s.enabled,
+    running: s.enabled,
+    port: s.port,
+    endpointUrl: `http://127.0.0.1:${s.port}/mcp`,
+    bearerToken: s.bearerToken,
+    requireAuth: s.requireAuth,
+    stdioCommand: 'C:\\Program Files\\Explainee\\explainee-mcp.exe',
+    stdioBinaryExists: true,
+    dataDir: 'C:\\Users\\Learner\\AppData\\Roaming\\org.explainee.desktop',
+    requestsHandled: 0,
+    lastActivityAt: null,
+    bindError: null,
+    tools: PREVIEW_EXTERNAL_MCP_TOOLS,
+  };
+}
+
+export async function getExternalMcpStatus(): Promise<ExternalMcpStatus> {
+  if (isTauriRuntime()) {
+    return invoke<ExternalMcpStatus>('get_external_mcp_status');
+  }
+  return buildBrowserExternalMcpStatus(readBrowserExtMcp());
+}
+
+export async function updateExternalMcpConfig(
+  input: UpdateExternalMcpConfigInput,
+): Promise<ExternalMcpStatus> {
+  if (isTauriRuntime()) {
+    return invoke<ExternalMcpStatus>('update_external_mcp_config', { input });
+  }
+  const s = readBrowserExtMcp();
+  if (input.enabled !== undefined) s.enabled = input.enabled;
+  if (input.port !== undefined) s.port = Math.max(1024, Math.min(65535, Math.round(input.port)));
+  if (input.requireAuth !== undefined) s.requireAuth = input.requireAuth;
+  writeBrowserExtMcp(s);
+  return buildBrowserExternalMcpStatus(s);
+}
+
+export async function rotateExternalMcpToken(): Promise<ExternalMcpStatus> {
+  if (isTauriRuntime()) {
+    return invoke<ExternalMcpStatus>('rotate_external_mcp_token');
+  }
+  const s = readBrowserExtMcp();
+  s.bearerToken = `exp_${makeUuid().replace(/-/g, '')}${makeUuid().replace(/-/g, '').slice(0, 16)}`;
+  writeBrowserExtMcp(s);
+  return buildBrowserExternalMcpStatus(s);
+}
+
+export async function listDesktopMcpIntegrations(
+  customPaths?: Record<string, string>,
+): Promise<DesktopAppIntegration[]> {
+  if (isTauriRuntime()) {
+    return invoke<DesktopAppIntegration[]>('list_desktop_mcp_integrations', {
+      customPaths: customPaths ?? null,
+    });
+  }
+  const s = readBrowserExtMcp();
+  const st = buildBrowserExternalMcpStatus(s);
+  const pathOr = (id: string, fallback: string) => customPaths?.[id]?.trim() || fallback;
+  const stdioSnippet = JSON.stringify(
+    {
+      mcpServers: {
+        'explainee-authoring': {
+          command: st.stdioCommand,
+          args: ['--data-dir', st.dataDir],
+        },
+      },
+    },
+    null,
+    2,
+  );
+  const vscodeSnippet = JSON.stringify(
+    {
+      servers: {
+        'explainee-authoring': {
+          type: 'stdio',
+          command: st.stdioCommand,
+          args: ['--data-dir', st.dataDir],
+        },
+      },
+    },
+    null,
+    2,
+  );
+  const codexSnippet = `[mcp_servers."explainee-authoring"]\ncommand = "${st.stdioCommand.replace(/\\/g, '\\\\')}"\nargs = ["--data-dir", "${st.dataDir.replace(/\\/g, '\\\\')}"]\n`;
+  const chatgptSnippet = st.requireAuth
+    ? `MCP Server URL:\n${st.endpointUrl}\n\nAuthentication Header:\nAuthorization: Bearer ${st.bearerToken}`
+    : `MCP Server URL:\n${st.endpointUrl}\n\nAuthentication: None (localhost auth disabled)`;
+
+  const isConn = (id: string) => s.connectedApps.includes(id);
+
+  return [
+    {
+      id: 'claude_desktop',
+      name: 'Claude Desktop',
+      subtitle: 'Anthropic Desktop App · Works with Claude Projects',
+      transport: 'stdio',
+      supportsOneClick: true,
+      detected: true,
+      connected: isConn('claude_desktop'),
+      configPath: pathOr(
+        'claude_desktop',
+        'C:\\Users\\Learner\\AppData\\Local\\Claude-Data\\claude_pzs8sxrjxfjjc\\claude_desktop_config.json',
+      ),
+      configSnippet: stdioSnippet,
+      setupInstructions:
+        "Click 'Add to Claude Desktop', then restart Claude Desktop. Explainee's authoring tools will appear automatically in every chat and Claude Project — even when Explainee is closed.",
+    },
+    {
+      id: 'chatgpt_desktop',
+      name: 'ChatGPT Desktop',
+      subtitle: 'OpenAI Desktop App · Streamable HTTP MCP Connector',
+      transport: 'http',
+      supportsOneClick: false,
+      detected: true,
+      connected: false,
+      configPath: null,
+      configSnippet: chatgptSnippet,
+      setupInstructions:
+        'In ChatGPT Desktop, open Settings -> Apps & Connectors -> Developer Mode -> Create MCP Connector, paste the Local HTTP Endpoint URL above (with Bearer token if auth is enabled), and keep Explainee running.',
+    },
+    {
+      id: 'claude_code',
+      name: 'Claude Code',
+      subtitle: 'Anthropic CLI & IDE Agent · Local Stdio MCP',
+      transport: 'stdio',
+      supportsOneClick: true,
+      detected: true,
+      connected: isConn('claude_code'),
+      configPath: pathOr('claude_code', 'C:\\Users\\Learner\\.claude.json'),
+      configSnippet: stdioSnippet,
+      setupInstructions:
+        "Click 'Add to Claude Code' to register explainee-authoring in ~/.claude.json, then start a new Claude Code session.",
+    },
+    {
+      id: 'codex',
+      name: 'Codex Desktop / CLI',
+      subtitle: 'OpenAI Codex · Local Stdio MCP via config.toml',
+      transport: 'stdio',
+      supportsOneClick: true,
+      detected: true,
+      connected: isConn('codex'),
+      configPath: pathOr('codex', 'C:\\Users\\Learner\\.codex\\config.toml'),
+      configSnippet: codexSnippet,
+      setupInstructions:
+        'Click \'Add to Codex\' to append [mcp_servers."explainee-authoring"] safely to ~/.codex/config.toml, then restart Codex.',
+    },
+    {
+      id: 'cursor',
+      name: 'Cursor',
+      subtitle: 'AI Code Editor · Global MCP Config',
+      transport: 'stdio',
+      supportsOneClick: true,
+      detected: false,
+      connected: isConn('cursor'),
+      configPath: pathOr('cursor', 'C:\\Users\\Learner\\.cursor\\mcp.json'),
+      configSnippet: stdioSnippet,
+      setupInstructions:
+        "Click 'Add to Cursor' to register explainee-authoring in ~/.cursor/mcp.json, then reload Cursor MCP tools.",
+    },
+    {
+      id: 'windsurf',
+      name: 'Windsurf',
+      subtitle: 'Codeium Windsurf IDE · Cascade MCP',
+      transport: 'stdio',
+      supportsOneClick: true,
+      detected: false,
+      connected: isConn('windsurf'),
+      configPath: pathOr('windsurf', 'C:\\Users\\Learner\\.codeium\\windsurf\\mcp_config.json'),
+      configSnippet: stdioSnippet,
+      setupInstructions:
+        "Click 'Add to Windsurf' to register explainee-authoring in ~/.codeium/windsurf/mcp_config.json, then refresh Cascade MCP.",
+    },
+    {
+      id: 'vscode',
+      name: 'VS Code (Copilot)',
+      subtitle: 'Visual Studio Code · User MCP Servers',
+      transport: 'stdio',
+      supportsOneClick: true,
+      detected: true,
+      connected: isConn('vscode'),
+      configPath: pathOr('vscode', 'C:\\Users\\Learner\\AppData\\Roaming\\Code\\User\\mcp.json'),
+      configSnippet: vscodeSnippet,
+      setupInstructions:
+        "Click 'Add to VS Code' to add explainee-authoring into VS Code's User mcp.json, then start the server from Copilot Agent mode.",
+    },
+  ];
+}
+
+export async function installDesktopMcpIntegration(
+  appId: string,
+  customConfigPath?: string | null,
+): Promise<DesktopAppActionResult> {
+  if (isTauriRuntime()) {
+    return invoke<DesktopAppActionResult>('install_desktop_mcp_integration', {
+      appId,
+      customConfigPath: customConfigPath?.trim() || null,
+    });
+  }
+  const s = readBrowserExtMcp();
+  if (!s.connectedApps.includes(appId)) {
+    s.connectedApps.push(appId);
+    writeBrowserExtMcp(s);
+  }
+  return {
+    appId,
+    connected: true,
+    configPath: customConfigPath?.trim() || '(browser preview simulated config)',
+    message: `Connected Explainee Authoring MCP to ${appId}.`,
+    restartHint: 'Restart the desktop app to activate Explainee authoring tools.',
+  };
+}
+
+export async function uninstallDesktopMcpIntegration(
+  appId: string,
+  customConfigPath?: string | null,
+): Promise<DesktopAppActionResult> {
+  if (isTauriRuntime()) {
+    return invoke<DesktopAppActionResult>('uninstall_desktop_mcp_integration', {
+      appId,
+      customConfigPath: customConfigPath?.trim() || null,
+    });
+  }
+  const s = readBrowserExtMcp();
+  s.connectedApps = s.connectedApps.filter((id) => id !== appId);
+  writeBrowserExtMcp(s);
+  return {
+    appId,
+    connected: false,
+    configPath: customConfigPath?.trim() || '(browser preview simulated config)',
+    message: `Disconnected Explainee Authoring MCP from ${appId}.`,
+    restartHint: 'Restart the desktop app for the removal to take effect.',
+  };
+}
+
+export async function pickCustomMcpConfigFile(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await openDialog({
+    multiple: false,
+    directory: false,
+    filters: [{ name: 'MCP Config Files', extensions: ['json', 'toml'] }],
+  });
+  return typeof selected === 'string' ? selected : null;
 }
 
