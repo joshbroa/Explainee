@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   FastForward,
   Gem,
-  History,
   Package,
   Plus,
   Shield,
@@ -41,7 +40,7 @@ interface ChestVaultPaneProps {
   onGoToShopBoosts?: () => void;
 }
 
-type OpeningPhase = 'idle' | 'charging' | 'rolling' | 'revealed';
+type OpeningPhase = 'idle' | 'charging' | 'rolling' | 'locked' | 'revealed';
 
 interface ReelCard {
   key: string;
@@ -52,18 +51,23 @@ interface ReelCard {
   isWinner?: boolean;
 }
 
-const REEL_COUNT = 34;
-const WIN_INDEX = 26;
-const CARD_WIDTH = 132;
-const CARD_GAP = 10;
+const REEL_COUNT = 38;
+const WIN_INDEX = 30;
+const CARD_WIDTH = 148;
+const CARD_GAP = 12;
 const CARD_STRIDE = CARD_WIDTH + CARD_GAP;
+const CHARGE_DURATION_MS = 680;
+const ROLL_DURATION_MS = 3200;
+const LOCK_PAUSE_MS = 340;
 
-function pickWeightedReelItem(biasHighRarity: boolean): LootShowcaseItem {
-  if (biasHighRarity) {
-    const highPool = CHEST_LOOT_TABLE.filter(
-      (it) => it.rarity === 'epic' || it.rarity === 'legendary' || it.rarity === 'rare',
-    );
-    return highPool[Math.floor(Math.random() * highPool.length)];
+function pickWeightedReelItem(index: number): LootShowcaseItem {
+  // Ensure the spinning teaser prominently cycles across ALL 4 rarities so the player
+  // sees Legendary, Epic, Rare, and Common items fly past the center pointer!
+  if (index % 7 === 3) return CHEST_LOOT_TABLE[7]; // Legendary 3x Surge 60m
+  if (index % 5 === 2) return CHEST_LOOT_TABLE[6]; // Epic 3x Surge 30m
+  if (index % 3 === 1) {
+    const rares = CHEST_LOOT_TABLE.filter((i) => i.rarity === 'rare');
+    return rares[index % rares.length];
   }
   const total = CHEST_LOOT_TABLE.reduce((acc, it) => acc + it.weight, 0);
   let r = Math.random() * total;
@@ -103,11 +107,13 @@ function buildRouletteReel(res: OpenChestRewardDto): ReelCard[] {
         isWinner: true,
       });
     } else {
-      // Sprinkle exciting Epic/Legendary near-misses right around the stop point for suspense!
-      const isNearMiss = i === WIN_INDEX - 1 || i === WIN_INDEX + 1;
-      const picked = isNearMiss
-        ? CHEST_LOOT_TABLE[Math.random() < 0.45 ? 7 : 6]
-        : pickWeightedReelItem(i % 5 === 0);
+      // Nail-biting Epic / Legendary near-misses right adjacent to the winning stop!
+      const picked =
+        i === WIN_INDEX - 1
+          ? CHEST_LOOT_TABLE[7] // Legendary right before
+          : i === WIN_INDEX + 1
+            ? CHEST_LOOT_TABLE[6] // Epic right after
+            : pickWeightedReelItem(i);
       cards.push({
         key: `reel-${i}-${picked.id}`,
         rarity: picked.rarity,
@@ -149,7 +155,9 @@ export function ChestVaultPane({
   const [openingSource, setOpeningSource] = useState<'daily' | 'milestone'>('daily');
   const [openingLabel, setOpeningLabel] = useState<string>('');
   const [reelCards, setReelCards] = useState<ReelCard[]>([]);
-  const [reelOffsetPx, setReelOffsetPx] = useState<number>(0);
+  const [reelX, setReelX] = useState<number>(0);
+  const [centeredIndex, setCenteredIndex] = useState<number>(0);
+  const [chargeCycleIdx, setChargeCycleIdx] = useState<number>(0);
   const [reward, setReward] = useState<OpenChestRewardDto | null>(null);
   const [boostDecision, setBoostDecision] = useState<'activated' | 'saved' | null>(null);
   const [activatingId, setActivatingId] = useState<string | null>(null);
@@ -157,22 +165,27 @@ export function ChestVaultPane({
 
   const pendingRewardRef = useRef<OpenChestRewardDto | null>(null);
   const timersRef = useRef<number[]>([]);
+  const rafRef = useRef<number | null>(null);
 
-  const clearScheduledTimers = useCallback(() => {
+  const cancelAllAnimations = useCallback(() => {
     for (const id of timersRef.current) {
       window.clearTimeout(id);
     }
     timersRef.current = [];
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
   }, []);
 
-  useEffect(() => () => clearScheduledTimers(), [clearScheduledTimers]);
+  useEffect(() => () => cancelAllAnimations(), [cancelAllAnimations]);
 
   const activeChest =
     gamification.pendingChests.find((c) => c.id === selectedChestId) ??
     gamification.pendingChests[0] ??
     null;
 
-  const isAnimating = phase === 'charging' || phase === 'rolling';
+  const isAnimating = phase === 'charging' || phase === 'rolling' || phase === 'locked';
   const activeVariant: 'daily' | 'milestone' =
     isAnimating || phase === 'revealed'
       ? openingSource
@@ -180,16 +193,25 @@ export function ChestVaultPane({
         ? 'milestone'
         : 'daily';
 
+  // Live dynamic rarity glow:
+  // - While charging: cycles energetically through Common -> Rare -> Epic -> Legendary!
+  // - While rolling / locked: matches the EXACT card passing under the center pointer right now!
+  // - Once revealed: locks onto the winning drop's rarity color!
+  const centeredCard = reelCards[centeredIndex] ?? null;
   const activeVisual =
     phase === 'revealed' && reward
       ? getRarityStyle(reward.rarity)
-      : activeVariant === 'milestone'
-        ? CHEST_RARITIES.epic
-        : CHEST_RARITIES.rare;
+      : (phase === 'rolling' || phase === 'locked') && centeredCard
+        ? getRarityStyle(centeredCard.rarity)
+        : phase === 'charging'
+          ? CHEST_RARITIES[CHEST_RARITY_ORDER[chargeCycleIdx % CHEST_RARITY_ORDER.length]]
+          : activeVariant === 'milestone'
+            ? CHEST_RARITIES.epic
+            : CHEST_RARITIES.rare;
 
   const finalizeReveal = useCallback(
     async (res: OpenChestRewardDto) => {
-      clearScheduledTimers();
+      cancelAllAnimations();
       pendingRewardRef.current = null;
       setReward(res);
       setPhase('revealed');
@@ -197,51 +219,52 @@ export function ChestVaultPane({
 
       const rStyle = getRarityStyle(res.rarity);
       if (res.rarity === 'epic' || res.rarity === 'legendary') {
-        const chimeTimer = window.setTimeout(() => sfx.play('level_up'), 220);
-        timersRef.current.push(chimeTimer);
+        timersRef.current.push(window.setTimeout(() => sfx.play('level_up'), 220));
       }
 
       if (settings.animationIntensity === 'full') {
         const count =
           res.rarity === 'legendary'
-            ? 120
+            ? 125
             : res.rarity === 'epic'
-              ? 80
+              ? 82
               : res.rarity === 'rare'
-                ? 52
-                : 34;
+                ? 54
+                : 36;
         void confetti({
           particleCount: count,
-          spread: res.rarity === 'legendary' ? 85 : 65,
+          spread: res.rarity === 'legendary' ? 88 : 66,
           origin: { y: 0.52 },
           colors: rStyle.confettiColors,
         });
         if (res.rarity === 'legendary') {
-          const secondBurst = window.setTimeout(() => {
-            void confetti({
-              particleCount: 70,
-              spread: 95,
-              origin: { y: 0.45 },
-              colors: rStyle.confettiColors,
-            });
-          }, 260);
-          timersRef.current.push(secondBurst);
+          timersRef.current.push(
+            window.setTimeout(() => {
+              void confetti({
+                particleCount: 75,
+                spread: 98,
+                origin: { y: 0.44 },
+                colors: rStyle.confettiColors,
+              });
+            }, 260),
+          );
         }
       }
 
       await onRefreshAll();
     },
-    [clearScheduledTimers, onRefreshAll, settings.animationIntensity],
+    [cancelAllAnimations, onRefreshAll, settings.animationIntensity],
   );
 
   const handleOpenChest = async () => {
     if (!activeChest || isAnimating) return;
-    clearScheduledTimers();
+    cancelAllAnimations();
     setNotice(null);
     setBoostDecision(null);
     setReward(null);
     setOpeningSource(activeChest.chestSource === 'level_milestone' ? 'milestone' : 'daily');
     setOpeningLabel(activeChest.label);
+    setChargeCycleIdx(0);
     setPhase('charging');
     sfx.play('ui_click');
 
@@ -256,37 +279,72 @@ export function ChestVaultPane({
 
       const cards = buildRouletteReel(res);
       setReelCards(cards);
-      // Slight organic stop offset inside the winning card (±22px) so the needle lands authentically
-      const jitter = Math.round((Math.random() - 0.5) * 38);
-      setReelOffsetPx(WIN_INDEX * CARD_STRIDE + CARD_WIDTH / 2 + jitter);
 
-      // Phase 1: Intense charging / shaking ticks (0..620ms)
-      timersRef.current.push(
-        window.setTimeout(() => sfx.play('ui_click'), 180),
-        window.setTimeout(() => sfx.play('ui_click'), 360),
-        window.setTimeout(() => sfx.play('ui_click'), 510),
-      );
+      const startX = CARD_WIDTH * 1.2;
+      // Land authentically inside the winning card (±24px organic stop jitter)
+      const jitter = Math.round((Math.random() - 0.5) * 44);
+      const targetX = WIN_INDEX * CARD_STRIDE + CARD_WIDTH / 2 + jitter;
+      setReelX(startX);
+      setCenteredIndex(1);
 
-      // Phase 2: Launch spinning Loot Roulette Strip at 620ms
+      // Phase 1: Intense charging shakes + aura cycling across all 4 rarities
+      [150, 300, 450, 580].forEach((ms, idx) => {
+        timersRef.current.push(
+          window.setTimeout(() => {
+            setChargeCycleIdx(idx + 1);
+            sfx.play('ui_click');
+          }, ms),
+        );
+      });
+
+      // Phase 2: Real-time requestAnimationFrame spinning prize carousel!
+      // Drives exact wheel deceleration, live rarity-glow flashes, AND exact card-boundary tick SFX.
       timersRef.current.push(
         window.setTimeout(() => {
           setPhase('rolling');
-          // Decelerating wheel clicks synchronized to the roulette slowdown
-          const tickOffsets = [80, 165, 260, 365, 485, 625, 790, 985, 1220, 1510, 1860];
-          for (const ms of tickOffsets) {
-            timersRef.current.push(window.setTimeout(() => sfx.play('ui_click'), ms));
-          }
-        }, 620),
-      );
+          const rollStart = performance.now();
+          let lastTickCard = Math.floor(startX / CARD_STRIDE);
 
-      // Phase 3: Dramatic reveal right after the roulette settles (620 + 2380 = 3000ms)
-      timersRef.current.push(
-        window.setTimeout(() => {
-          void finalizeReveal(res);
-        }, 3020),
+          const step = (now: number) => {
+            const elapsed = now - rollStart;
+            const t = Math.min(1, elapsed / ROLL_DURATION_MS);
+            // Smooth, suspenseful ease-out deceleration (fast spin -> dramatic slow crawl -> stop)
+            const eased = 1 - Math.pow(1 - t, 4.1);
+            const currentX = startX + (targetX - startX) * eased;
+
+            setReelX(currentX);
+
+            const idxUnderNeedle = Math.max(
+              0,
+              Math.min(cards.length - 1, Math.floor(currentX / CARD_STRIDE)),
+            );
+            if (idxUnderNeedle !== lastTickCard) {
+              lastTickCard = idxUnderNeedle;
+              setCenteredIndex(idxUnderNeedle);
+              sfx.play('ui_click');
+            }
+
+            if (t < 1) {
+              rafRef.current = window.requestAnimationFrame(step);
+            } else {
+              rafRef.current = null;
+              setCenteredIndex(WIN_INDEX);
+              setPhase('locked');
+              sfx.play('timer_shift');
+
+              timersRef.current.push(
+                window.setTimeout(() => {
+                  void finalizeReveal(res);
+                }, LOCK_PAUSE_MS),
+              );
+            }
+          };
+
+          rafRef.current = window.requestAnimationFrame(step);
+        }, CHARGE_DURATION_MS),
       );
     } catch (err) {
-      clearScheduledTimers();
+      cancelAllAnimations();
       setPhase('idle');
       setNotice(err instanceof Error ? err.message : String(err));
     }
@@ -317,7 +375,7 @@ export function ChestVaultPane({
   };
 
   const resetToNextChest = (chestId: string | null) => {
-    clearScheduledTimers();
+    cancelAllAnimations();
     setPhase('idle');
     setReward(null);
     setBoostDecision(null);
@@ -326,7 +384,7 @@ export function ChestVaultPane({
 
   return (
     <div className={`flex-1 min-h-0 w-full flex overflow-hidden ${NORDIC.workspaceWrap}`}>
-      {/* Left 58%: High-Drama Chest Opening Stage & Colour-Coded Drop Showcase */}
+      {/* Left 58%: Clean, Dramatic Chest Opening Stage */}
       <section className="w-[58%] h-full bg-white flex flex-col overflow-hidden">
         <header className="h-11 px-5 border-b border-[#E2E8F0] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2 min-w-0">
@@ -341,7 +399,7 @@ export function ChestVaultPane({
               <button
                 type="button"
                 onClick={handleSkipAnimation}
-                className={`h-6 px-2 inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer shrink-0 ${NORDIC.ghostBtn}`}
+                className={`h-6 px-2.5 inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer shrink-0 ${NORDIC.ghostBtn}`}
               >
                 <FastForward className="w-3 h-3" />
                 <span>Skip</span>
@@ -377,42 +435,45 @@ export function ChestVaultPane({
           </div>
         )}
 
-        <div className="flex-1 min-h-0 px-6 py-5 flex flex-col items-center justify-between relative overflow-y-auto gap-4">
-          {/* Dynamic Radial Rarity Aura */}
+        <div className="flex-1 min-h-0 px-6 py-6 flex flex-col items-center justify-center relative overflow-y-auto">
+          {/* Dynamic Radial Rarity Aura (pulses live with each item passing the teaser reel!) */}
           <div
-            className="w-80 h-80 rounded-full absolute top-4 pointer-events-none transition-all duration-500"
+            className="w-[360px] h-[360px] rounded-full absolute pointer-events-none transition-all duration-150"
             style={{
               background: `radial-gradient(circle, ${activeVisual.glow} 0%, rgba(255,255,255,0) 68%)`,
               transform:
                 phase === 'revealed'
-                  ? 'scale(1.35)'
-                  : isAnimating
-                    ? 'scale(1.18)'
-                    : 'scale(0.95)',
+                  ? 'scale(1.38)'
+                  : phase === 'locked'
+                    ? 'scale(1.28)'
+                    : isAnimating
+                      ? 'scale(1.18)'
+                      : 'scale(0.95)',
             }}
           />
 
-          {/* Top Hero: Chest + Action / Roulette / Reveal */}
-          <div className="relative z-10 flex flex-col items-center w-full max-w-xl my-auto">
-            {/* Custom Animated Vector Treasure Chest */}
+          <div className="relative z-10 flex flex-col items-center w-full max-w-xl">
+            {/* Custom Animated Vector Treasure Chest (generous viewBox — NEVER clips at top!) */}
             <motion.div
-              key={`chest-${phase}`}
+              key={`chest-${phase === 'charging' ? 'charging' : 'steady'}`}
               animate={
                 phase === 'charging'
                   ? {
-                      x: [0, -5, 5, -7, 7, -8, 8, -4, 4, 0],
-                      rotate: [0, -3, 3, -5, 5, -6, 6, -2, 2, 0],
-                      scale: [1, 1.04, 1.07, 1.11],
+                      x: [0, -6, 6, -8, 8, -10, 10, -5, 5, 0],
+                      rotate: [0, -3, 3, -5, 5, -7, 7, -3, 3, 0],
+                      scale: [1, 1.05, 1.09, 1.13],
                     }
-                  : phase === 'rolling'
-                    ? { scale: 0.88, y: -4 }
+                  : phase === 'rolling' || phase === 'locked'
+                    ? { scale: 0.9, y: -2 }
                     : phase === 'revealed'
-                      ? { scale: [0.92, 1.08, 1], y: 0 }
-                      : { y: [0, -4, 0], scale: 1 }
+                      ? { scale: [0.92, 1.07, 1], y: 0 }
+                      : activeChest
+                        ? { y: [0, -5, 0], scale: 1 }
+                        : { scale: 1, y: 0 }
               }
               transition={
                 phase === 'charging'
-                  ? { duration: 0.62, ease: 'easeInOut' }
+                  ? { duration: CHARGE_DURATION_MS / 1000, ease: 'easeInOut' }
                   : phase === 'idle' && activeChest
                     ? { duration: 2.8, repeat: Infinity, ease: 'easeInOut' }
                     : { duration: 0.36, ease: [0.22, 1, 0.36, 1] }
@@ -420,45 +481,78 @@ export function ChestVaultPane({
             >
               <ChestArtwork
                 variant={activeVariant}
-                rarity={phase === 'revealed' && reward ? reward.rarity : null}
+                rarity={
+                  phase === 'revealed' && reward
+                    ? reward.rarity
+                    : (phase === 'rolling' || phase === 'locked') && centeredCard
+                      ? centeredCard.rarity
+                      : phase === 'charging'
+                        ? CHEST_RARITY_ORDER[chargeCycleIdx % CHEST_RARITY_ORDER.length]
+                        : null
+                }
                 state={
                   phase === 'revealed'
                     ? 'opened'
-                    : phase === 'charging' || phase === 'rolling'
+                    : isAnimating
                       ? 'charging'
                       : 'idle'
                 }
-                size={phase === 'rolling' ? 120 : 156}
+                size={phase === 'rolling' || phase === 'locked' ? 128 : 164}
               />
             </motion.div>
 
             {/* PHASE: CHARGING */}
             {phase === 'charging' && (
-              <div className="mt-2 text-center space-y-1.5">
-                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D4ED8] text-[12px] font-semibold">
+              <div className="mt-1 text-center space-y-2">
+                <div
+                  style={{
+                    backgroundColor: activeVisual.bg,
+                    borderColor: activeVisual.border,
+                    color: activeVisual.text,
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full border text-[12px] font-bold transition-colors duration-100"
+                >
                   <Sparkles className="w-3.5 h-3.5 animate-spin" />
                   <span>Unlocking {openingLabel}...</span>
                 </div>
-                <p className="text-[11px] text-[#64748B]">Rolling weighted rarity table</p>
+                <p className="text-[11px] text-[#64748B]">Preparing reward reel…</p>
               </div>
             )}
 
-            {/* PHASE: ROLLING — Horizontal Arcade Loot Roulette Showcase */}
-            {phase === 'rolling' && (
-              <div className="w-full mt-2 space-y-2.5">
-                <div className="flex items-center justify-between text-[11px] font-semibold text-[#475569] px-1">
-                  <span className="inline-flex items-center gap-1.5 text-[#2563EB]">
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>Spinning Drop Table...</span>
+            {/* PHASE: ROLLING / LOCKED — Full-Tension Item-Teasing Roulette Carousel */}
+            {(phase === 'rolling' || phase === 'locked') && (
+              <div className="w-full mt-2 space-y-3">
+                {/* Live Spotlight Header showing the exact rarity currently passing under the needle */}
+                <div className="flex items-center justify-between px-1">
+                  <span
+                    style={{ color: activeVisual.text }}
+                    className="inline-flex items-center gap-1.5 text-[12px] font-bold transition-colors duration-100"
+                  >
+                    <span
+                      className="w-2.5 h-2.5 rounded-full animate-pulse"
+                      style={{ backgroundColor: activeVisual.accent }}
+                    />
+                    <span>
+                      {phase === 'locked'
+                        ? `Locked: ${activeVisual.label}!`
+                        : centeredCard
+                          ? `${activeVisual.label} · ${centeredCard.title}`
+                          : 'Rolling chest drops...'}
+                    </span>
                   </span>
+
                   <div className="flex items-center gap-2">
                     {CHEST_RARITY_ORDER.map((rid) => {
                       const rs = CHEST_RARITIES[rid];
+                      const isLit = centeredCard?.rarity === rid;
                       return (
                         <span
                           key={rid}
-                          className="inline-flex items-center gap-1 text-[10px] font-semibold"
-                          style={{ color: rs.text }}
+                          style={{
+                            color: rs.text,
+                            opacity: isLit ? 1 : 0.45,
+                          }}
+                          className="inline-flex items-center gap-1 text-[10px] font-bold transition-opacity duration-100"
                         >
                           <span
                             className="w-2 h-2 rounded-full"
@@ -471,60 +565,83 @@ export function ChestVaultPane({
                   </div>
                 </div>
 
-                {/* Roulette Viewport with Center Indicator Needle */}
-                <div className="relative w-full h-[106px] rounded-xl border-2 border-[#CBD5E1] bg-[#F8FAFC] overflow-hidden shadow-inner">
-                  {/* Left & Right Edge Fade Masks */}
-                  <div className="pointer-events-none absolute inset-y-0 left-0 w-16 bg-gradient-to-r from-[#F8FAFC] to-transparent z-20" />
-                  <div className="pointer-events-none absolute inset-y-0 right-0 w-16 bg-gradient-to-l from-[#F8FAFC] to-transparent z-20" />
+                {/* High-Contrast Teaser Viewport + Center Pointer Needle */}
+                <div
+                  style={{
+                    borderColor: phase === 'locked' ? activeVisual.accent : '#CBD5E1',
+                    boxShadow:
+                      phase === 'locked'
+                        ? `0 0 0 3px ${activeVisual.glow}`
+                        : 'inset 0 2px 6px rgba(15,23,42,0.06)',
+                  }}
+                  className="relative w-full h-[124px] rounded-xl border-2 bg-[#F8FAFC] overflow-hidden transition-all duration-150"
+                >
+                  {/* Soft Side Fade Masks */}
+                  <div className="pointer-events-none absolute inset-y-0 left-0 w-20 bg-gradient-to-r from-[#F8FAFC] to-transparent z-20" />
+                  <div className="pointer-events-none absolute inset-y-0 right-0 w-20 bg-gradient-to-l from-[#F8FAFC] to-transparent z-20" />
 
                   {/* Center Winning Needle */}
-                  <div className="pointer-events-none absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-[3px] bg-[#0F172A] z-30 shadow-sm" />
-                  <div className="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 w-0 h-0 border-l-[7px] border-r-[7px] border-t-[9px] border-l-transparent border-r-transparent border-t-[#0F172A] z-30" />
-                  <div className="pointer-events-none absolute bottom-0 left-1/2 -translate-x-1/2 w-0 h-0 border-l-[7px] border-r-[7px] border-b-[9px] border-l-transparent border-r-transparent border-b-[#0F172A] z-30" />
+                  <div
+                    style={{ backgroundColor: activeVisual.accent }}
+                    className="pointer-events-none absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-[3px] z-30 transition-colors duration-100"
+                  />
+                  <div
+                    style={{ borderTopColor: activeVisual.accent }}
+                    className="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 w-0 h-0 border-l-[8px] border-r-[8px] border-t-[10px] border-l-transparent border-r-transparent z-30 transition-colors duration-100"
+                  />
+                  <div
+                    style={{ borderBottomColor: activeVisual.accent }}
+                    className="pointer-events-none absolute bottom-0 left-1/2 -translate-x-1/2 w-0 h-0 border-l-[8px] border-r-[8px] border-b-[10px] border-l-transparent border-r-transparent z-30 transition-colors duration-100"
+                  />
 
-                  {/* Animated Card Strip */}
+                  {/* Smooth RAF-Driven Card Strip */}
                   <div className="absolute top-1/2 left-1/2 -translate-y-1/2">
-                    <motion.div
-                      initial={{ x: -CARD_WIDTH * 1.5 }}
-                      animate={{ x: -reelOffsetPx }}
-                      transition={{ duration: 2.3, ease: [0.1, 0.88, 0.16, 1] }}
-                      className="flex items-center"
-                      style={{ gap: `${CARD_GAP}px` }}
+                    <div
+                      className="flex items-center will-change-transform"
+                      style={{
+                        gap: `${CARD_GAP}px`,
+                        transform: `translate3d(${-reelX}px, 0, 0)`,
+                      }}
                     >
-                      {reelCards.map((card) => {
+                      {reelCards.map((card, idx) => {
                         const rs = getRarityStyle(card.rarity);
+                        const isUnderNeedle = idx === centeredIndex;
                         return (
                           <div
                             key={card.key}
                             style={{
                               width: `${CARD_WIDTH}px`,
-                              borderColor: rs.border,
-                              backgroundColor: rs.bg,
                               borderTopColor: rs.accent,
+                              borderRightColor: isUnderNeedle ? rs.accent : rs.border,
+                              borderBottomColor: isUnderNeedle ? rs.accent : rs.border,
+                              borderLeftColor: isUnderNeedle ? rs.accent : rs.border,
+                              backgroundColor: rs.bg,
+                              transform: isUnderNeedle ? 'scale(1.04)' : 'scale(0.97)',
+                              opacity: isUnderNeedle ? 1 : 0.82,
                             }}
-                            className="h-[82px] shrink-0 rounded-lg border border-t-[3px] px-2.5 py-2 flex flex-col justify-between shadow-xs select-none"
+                            className="h-[92px] shrink-0 rounded-lg border-2 border-t-[4px] px-3 py-2 flex flex-col justify-between transition-transform duration-75 select-none"
                           >
                             <div className="flex items-center justify-between gap-1">
                               <span
                                 style={{ color: rs.text }}
-                                className="text-[9px] font-bold uppercase tracking-wider"
+                                className="text-[10px] font-bold uppercase tracking-wider"
                               >
                                 {rs.label}
                               </span>
-                              <LootIcon icon={card.icon} color={rs.accent} className="w-3.5 h-3.5" />
+                              <LootIcon icon={card.icon} color={rs.accent} className="w-4 h-4" />
                             </div>
                             <div className="min-w-0">
-                              <div className="text-[11px] font-bold text-[#0F172A] truncate">
+                              <div className="text-[12px] font-bold text-[#0F172A] truncate">
                                 {card.title}
                               </div>
-                              <div className="text-[9px] text-[#475569] truncate">
+                              <div className="text-[10px] text-[#475569] truncate">
                                 {card.subtitle}
                               </div>
                             </div>
                           </div>
                         );
                       })}
-                    </motion.div>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -554,7 +671,7 @@ export function ChestVaultPane({
                       />
                       {activeVisual.label} Drop
                     </span>
-                    <h3 className="text-[17px] font-bold text-[#0F172A]">{reward.headline}</h3>
+                    <h3 className="text-[18px] font-bold text-[#0F172A]">{reward.headline}</h3>
                     <p className="text-[12px] text-[#475569]">{reward.detail}</p>
                   </div>
 
@@ -599,7 +716,9 @@ export function ChestVaultPane({
                     {reward.boostItem && (
                       <div
                         style={{
-                          borderColor: activeVisual.border,
+                          borderTopColor: activeVisual.border,
+                          borderRightColor: activeVisual.border,
+                          borderBottomColor: activeVisual.border,
                           borderLeftColor: activeVisual.accent,
                         }}
                         className="px-3.5 py-2.5 rounded-lg border border-l-4 bg-white flex items-center justify-between gap-2"
@@ -676,24 +795,43 @@ export function ChestVaultPane({
             {/* PHASE: IDLE */}
             {phase === 'idle' &&
               (activeChest ? (
-                <div className="text-center space-y-3 mt-1">
-                  <div>
-                    <h3 className="text-[16px] font-bold text-[#0F172A]">{activeChest.label}</h3>
-                    <p className="text-[12px] text-[#64748B] mt-0.5">
-                      Spin the weighted drop reel for Gems, Streak Freezes, or XP &amp; Gem Boosts.
-                    </p>
+                <div className="text-center space-y-3.5 mt-1">
+                  <div className="space-y-2">
+                    <h3 className="text-[17px] font-bold text-[#0F172A]">{activeChest.label}</h3>
+                    <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                      {CHEST_RARITY_ORDER.map((rid) => {
+                        const rs = CHEST_RARITIES[rid];
+                        return (
+                          <span
+                            key={rid}
+                            style={{
+                              backgroundColor: rs.bg,
+                              color: rs.text,
+                              borderColor: rs.border,
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold font-mono-tabular"
+                          >
+                            <span
+                              className="w-1.5 h-1.5 rounded-full"
+                              style={{ backgroundColor: rs.accent }}
+                            />
+                            {rs.label} {rs.oddsLabel}
+                          </span>
+                        );
+                      })}
+                    </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => void handleOpenChest()}
-                    className={`h-9 px-6 inline-flex items-center gap-2 text-[13px] font-semibold cursor-pointer shadow-sm ${NORDIC.primaryBtn}`}
+                    className={`h-9 px-7 inline-flex items-center gap-2 text-[13px] font-semibold cursor-pointer shadow-sm ${NORDIC.primaryBtn}`}
                   >
                     <Sparkles className="w-4 h-4" />
                     <span>Open Chest</span>
                   </button>
                 </div>
               ) : (
-                <div className="text-center space-y-1.5 max-w-sm mt-1">
+                <div className="text-center space-y-2 max-w-sm mt-1">
                   <h3 className="text-[15px] font-semibold text-[#0F172A]">No Unopened Chests</h3>
                   <p className="text-[12px] text-[#64748B] leading-relaxed">
                     Extend your daily streak with 1 Lesson or Consolidation Sprint to unlock a Daily
@@ -702,74 +840,10 @@ export function ChestVaultPane({
                 </div>
               ))}
           </div>
-
-          {/* Bottom Shelf: Colour-Coded Possible Chest Drops Showcase */}
-          <div className="relative z-10 w-full max-w-xl pt-3 border-t border-[#E2E8F0] space-y-2.5 shrink-0">
-            <div className="flex items-center justify-between flex-wrap gap-2">
-              <span className="text-[11px] font-semibold text-[#475569] uppercase tracking-wide">
-                Possible Chest Rewards
-              </span>
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {CHEST_RARITY_ORDER.map((rid) => {
-                  const rs = CHEST_RARITIES[rid];
-                  return (
-                    <span
-                      key={rid}
-                      style={{
-                        backgroundColor: rs.bg,
-                        color: rs.text,
-                        borderColor: rs.border,
-                      }}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold font-mono-tabular"
-                    >
-                      <span
-                        className="w-1.5 h-1.5 rounded-full"
-                        style={{ backgroundColor: rs.accent }}
-                      />
-                      {rs.label} {rs.oddsLabel}
-                    </span>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              {CHEST_LOOT_TABLE.map((item) => {
-                const rs = CHEST_RARITIES[item.rarity];
-                return (
-                  <div
-                    key={item.id}
-                    style={{
-                      borderColor: rs.border,
-                      borderTopColor: rs.accent,
-                      backgroundColor: rs.bg,
-                    }}
-                    className="px-2.5 py-2 rounded-lg border border-t-[3px] flex flex-col justify-between gap-1"
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <span
-                        style={{ color: rs.text }}
-                        className="text-[9px] font-bold uppercase tracking-wider"
-                      >
-                        {rs.label}
-                      </span>
-                      <LootIcon icon={item.icon} color={rs.accent} className="w-3 h-3 shrink-0" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-[11px] font-semibold text-[#0F172A] truncate">
-                        {item.title}
-                      </div>
-                      <div className="text-[10px] text-[#475569] truncate">{item.subtitle}</div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
         </div>
       </section>
 
-      {/* Right 42%: Streak Freeze Slots, Colour-Coded Boost Inventory, Milestones & History */}
+      {/* Right 42%: Streak Freeze Slots, Colour-Coded Saved Boosts Inventory & Level Milestone Track */}
       <aside className="w-[42%] h-full bg-white flex flex-col divide-y divide-[#E2E8F0] overflow-y-auto">
         {/* Streak Freeze 0/2 Slots */}
         <div className="p-5 space-y-3">
@@ -825,7 +899,7 @@ export function ChestVaultPane({
           </div>
         </div>
 
-        {/* Saved Boosts Inventory (Colour-Coded by Rarity!) */}
+        {/* Saved Boosts Inventory (Colour-Coded by Rarity) */}
         <div className="p-5 space-y-2.5">
           <div className="flex items-center justify-between">
             <h3 className={NORDIC.paneHeadingClass}>Saved Boosts Inventory</h3>
@@ -847,7 +921,9 @@ export function ChestVaultPane({
                   <div
                     key={inv.id}
                     style={{
-                      borderColor: rs.border,
+                      borderTopColor: rs.border,
+                      borderRightColor: rs.border,
+                      borderBottomColor: rs.border,
                       borderLeftColor: rs.accent,
                       backgroundColor: rs.bg,
                     }}
@@ -880,7 +956,7 @@ export function ChestVaultPane({
           )}
         </div>
 
-        {/* Level Milestone Chest Track (Colour-Coded by Tier!) */}
+        {/* Level Milestone Chest Track (Colour-Coded by Tier) */}
         <div className="p-5 space-y-2.5">
           <div className="flex items-center justify-between">
             <h3 className={NORDIC.paneHeadingClass}>Level Milestone Track</h3>
@@ -938,43 +1014,6 @@ export function ChestVaultPane({
             })}
           </div>
         </div>
-
-        {/* Recent Chest Drops (Colour-Coded History) */}
-        {gamification.recentChests.length > 0 && (
-          <div className="p-5 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <h3 className={`inline-flex items-center gap-1.5 ${NORDIC.paneHeadingClass}`}>
-                <History className="w-3.5 h-3.5 text-[#64748B]" />
-                <span>Recent Drops</span>
-              </h3>
-            </div>
-            <div className="space-y-1.5">
-              {gamification.recentChests.slice(0, 5).map((entry) => {
-                const rs = getRarityStyle(entry.rarity);
-                return (
-                  <div
-                    key={entry.id}
-                    className="px-3 py-1.5 rounded-md border border-[#E2E8F0] flex items-center justify-between gap-2 text-[11px]"
-                  >
-                    <span className="font-medium text-[#0F172A] truncate">
-                      {entry.rewardSummary}
-                    </span>
-                    <span
-                      style={{
-                        backgroundColor: rs.bg,
-                        color: rs.text,
-                        borderColor: rs.border,
-                      }}
-                      className="px-2 py-0.5 rounded-full border text-[10px] font-bold uppercase shrink-0"
-                    >
-                      {rs.label}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
       </aside>
     </div>
   );

@@ -12,12 +12,13 @@ interface ChestArtworkProps {
 /**
  * Custom multi-layered Nordic vector treasure chest with beveled hardwood panels,
  * riveted metal trims, ornate keyhole crest, glowing inner energy beam, and hinged lid.
+ * Uses generous top viewBox headroom so the hinged lid & light beams NEVER clip when opened.
  */
 export function ChestArtwork({
   variant = 'daily',
   rarity = null,
   state = 'idle',
-  size = 148,
+  size = 156,
   className = '',
 }: ChestArtworkProps) {
   const uid = useId().replace(/:/g, '');
@@ -43,14 +44,19 @@ export function ChestArtwork({
   const woodMid = variant === 'milestone' ? '#3B0764' : '#783F1D';
   const woodDark = variant === 'milestone' ? '#240544' : '#532810';
 
-  const height = Math.round(size * 0.84);
+  // Compact viewBox for small UI icons (closed); generous top headroom for large/opened chests so lid & beams NEVER clip!
+  const isCompactIcon = size <= 48 && !isOpened;
+  const vbY = isCompactIcon ? 14 : -32;
+  const vbH = isCompactIcon ? 132 : 184;
+  const height = Math.round(size * (vbH / 180));
 
   return (
     <svg
       width={size}
       height={height}
-      viewBox="0 0 180 152"
+      viewBox={`0 ${vbY} 180 ${vbH}`}
       fill="none"
+      overflow="visible"
       className={className}
       aria-hidden="true"
     >
@@ -70,30 +76,30 @@ export function ChestArtwork({
           <stop offset="52%" stopColor={trimMid} />
           <stop offset="100%" stopColor={trimDark} />
         </linearGradient>
-        <linearGradient id={`beam-${uid}`} x1="90" y1="14" x2="90" y2="78" gradientUnits="userSpaceOnUse">
+        <linearGradient id={`beam-${uid}`} x1="90" y1="-26" x2="90" y2="78" gradientUnits="userSpaceOnUse">
           <stop offset="0%" stopColor={gemColor} stopOpacity="0" />
-          <stop offset="55%" stopColor={gemHighlight} stopOpacity="0.65" />
+          <stop offset="50%" stopColor={gemHighlight} stopOpacity="0.62" />
           <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0.95" />
         </linearGradient>
         <radialGradient id={`glow-${uid}`} cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor={gemColor} stopOpacity={isOpened ? 0.52 : isCharged ? 0.42 : 0.18} />
+          <stop offset="0%" stopColor={gemColor} stopOpacity={isOpened ? 0.5 : isCharged ? 0.42 : 0.16} />
           <stop offset="100%" stopColor={gemColor} stopOpacity="0" />
         </radialGradient>
       </defs>
 
       {/* Ambient Ground Shadow & Rarity Halo */}
       <ellipse cx="90" cy="134" rx="64" ry="10" fill="#0F172A" opacity="0.13" />
-      <ellipse cx="90" cy="84" rx="76" ry="56" fill={`url(#glow-${uid})`} />
+      <ellipse cx="90" cy="76" rx="80" ry="62" fill={`url(#glow-${uid})`} />
 
       {/* Inner Radiant Light Beam (visible when charging or opened!) */}
       {(isOpened || isCharged) && (
         <g opacity={isOpened ? 1 : 0.72}>
-          <path d="M36 68 L14 8 L166 8 L144 68 Z" fill={`url(#beam-${uid})`} />
-          <path d="M56 68 L44 12 L136 12 L124 68 Z" fill="#FFFFFF" opacity={isOpened ? 0.48 : 0.25} />
+          <path d="M36 68 L10 -24 L170 -24 L144 68 Z" fill={`url(#beam-${uid})`} />
+          <path d="M56 68 L42 -18 L138 -18 L124 68 Z" fill="#FFFFFF" opacity={isOpened ? 0.48 : 0.25} />
           {/* Floating Sparkle Diamonds */}
-          <path d="M46 28 L49 22 L52 28 L49 34 Z" fill={gemHighlight} />
-          <path d="M130 22 L133.5 14 L137 22 L133.5 30 Z" fill="#FFFFFF" />
-          <path d="M90 16 L93 9 L96 16 L93 23 Z" fill={trimTop} />
+          <path d="M36 16 L39 10 L42 16 L39 22 Z" fill={gemHighlight} />
+          <path d="M142 8 L145.5 0 L149 8 L145.5 16 Z" fill="#FFFFFF" />
+          <path d="M88 -12 L91 -20 L94 -12 L91 -4 Z" fill={trimTop} />
         </g>
       )}
 
@@ -173,11 +179,11 @@ export function ChestArtwork({
         <circle cx="140" cy="116" r="2.2" fill="#FEF3C7" stroke="#78350F" strokeWidth="1" />
       </g>
 
-      {/* HINGED DOMED LID (lifts and tilts open on reveal!) */}
+      {/* HINGED DOMED LID (swings cleanly open with generous top headroom — ZERO clipping!) */}
       <g
         style={{
           transform: isOpened
-            ? 'translateY(-22px) rotate(-13deg)'
+            ? 'translateY(-18px) rotate(-12deg)'
             : isCharged
               ? 'translateY(-3px)'
               : 'none',

@@ -240,8 +240,10 @@ export function ShopView({
                     <div
                       key={item.id}
                       style={{
-                        borderColor: rarityStyle.border,
                         borderTopColor: rarityStyle.accent,
+                        borderRightColor: rarityStyle.border,
+                        borderBottomColor: rarityStyle.border,
+                        borderLeftColor: rarityStyle.border,
                         backgroundColor: rarityStyle.bg,
                       }}
                       className="p-3.5 rounded-lg border border-t-[3px] flex flex-col justify-between gap-3"
