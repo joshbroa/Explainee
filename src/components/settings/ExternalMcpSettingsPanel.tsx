@@ -7,9 +7,11 @@ import {
   Copy,
   Eye,
   EyeOff,
+  FolderOpen,
   Globe,
   Plug,
   RefreshCw,
+  RotateCcw,
   RotateCw,
   Shield,
   Terminal,
@@ -19,7 +21,9 @@ import { sfx } from '../../audio/sfx';
 import {
   getExternalMcpStatus,
   installDesktopMcpIntegration,
+  isTauriRuntime,
   listDesktopMcpIntegrations,
+  pickCustomMcpConfigFile,
   rotateExternalMcpToken,
   uninstallDesktopMcpIntegration,
   updateExternalMcpConfig,
@@ -31,6 +35,27 @@ import {
   ExternalMcpToolSummary,
 } from '../../types/domain';
 
+const CUSTOM_PATHS_STORAGE_KEY = 'explainee_ext_mcp_custom_paths_v1';
+
+function readCustomPaths(): Record<string, string> {
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_PATHS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, string>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeCustomPaths(map: Record<string, string>): void {
+  try {
+    window.localStorage.setItem(CUSTOM_PATHS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
 interface ExternalMcpSettingsPanelProps {
   onFlashSaved: (message: string) => void;
 }
@@ -40,6 +65,8 @@ export function ExternalMcpSettingsPanel({
 }: ExternalMcpSettingsPanelProps) {
   const [status, setStatus] = useState<ExternalMcpStatus | null>(null);
   const [apps, setApps] = useState<DesktopAppIntegration[]>([]);
+  const [customPaths, setCustomPaths] = useState<Record<string, string>>(() => readCustomPaths());
+  const [pathDrafts, setPathDrafts] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [busyAppId, setBusyAppId] = useState<string | null>(null);
   const [portDraft, setPortDraft] = useState('14280');
@@ -51,28 +78,59 @@ export function ExternalMcpSettingsPanel({
     null,
   );
 
-  const loadAll = useCallback(async () => {
-    try {
-      const [st, list] = await Promise.all([
-        getExternalMcpStatus(),
-        listDesktopMcpIntegrations(),
-      ]);
-      setStatus(st);
-      setPortDraft(String(st.port));
-      setApps(list);
-    } catch (err) {
-      setBanner({
-        kind: 'err',
-        text: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const loadAll = useCallback(
+    async (pathsOverride?: Record<string, string>) => {
+      const activePaths = pathsOverride ?? customPaths;
+      try {
+        const [st, list] = await Promise.all([
+          getExternalMcpStatus(),
+          listDesktopMcpIntegrations(activePaths),
+        ]);
+        setStatus(st);
+        setPortDraft(String(st.port));
+        setApps(list);
+      } catch (err) {
+        setBanner({
+          kind: 'err',
+          text: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setLoading(false);
+      }
+    },
+    [customPaths],
+  );
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const applyCustomPath = async (appId: string, nextPath: string) => {
+    const trimmed = nextPath.trim();
+    const updatedMap = { ...customPaths };
+    if (trimmed) {
+      updatedMap[appId] = trimmed;
+    } else {
+      delete updatedMap[appId];
+    }
+    setCustomPaths(updatedMap);
+    writeCustomPaths(updatedMap);
+    setPathDrafts((prev) => {
+      const next = { ...prev };
+      delete next[appId];
+      return next;
+    });
+    sfx.play('ui_click');
+    await loadAll(updatedMap);
+    onFlashSaved(trimmed ? 'Custom MCP config path saved' : 'Reset to auto-detected config path');
+  };
+
+  const handleBrowseCustomPath = async (appId: string) => {
+    const picked = await pickCustomMcpConfigFile();
+    if (picked) {
+      await applyCustomPath(appId, picked);
+    }
+  };
 
   const copyText = async (key: string, text: string, label: string) => {
     try {
@@ -91,7 +149,7 @@ export function ExternalMcpSettingsPanel({
     sfx.play('ui_click');
     const next = await updateExternalMcpConfig({ enabled: !status.enabled });
     setStatus(next);
-    setApps(await listDesktopMcpIntegrations());
+    setApps(await listDesktopMcpIntegrations(customPaths));
     onFlashSaved(
       next.enabled
         ? `External Authoring HTTP MCP listening on port ${next.port}`
@@ -104,7 +162,7 @@ export function ExternalMcpSettingsPanel({
     sfx.play('ui_click');
     const next = await updateExternalMcpConfig({ requireAuth: !status.requireAuth });
     setStatus(next);
-    setApps(await listDesktopMcpIntegrations());
+    setApps(await listDesktopMcpIntegrations(customPaths));
     onFlashSaved(
       next.requireAuth
         ? 'Bearer token authentication enabled for HTTP MCP'
@@ -123,7 +181,7 @@ export function ExternalMcpSettingsPanel({
       const next = await updateExternalMcpConfig({ port: parsed });
       setStatus(next);
       setPortDraft(String(next.port));
-      setApps(await listDesktopMcpIntegrations());
+      setApps(await listDesktopMcpIntegrations(customPaths));
       setBanner(null);
       onFlashSaved(`External HTTP MCP port updated to ${next.port}`);
     } catch (err) {
@@ -135,7 +193,7 @@ export function ExternalMcpSettingsPanel({
     sfx.play('ui_click');
     const next = await rotateExternalMcpToken();
     setStatus(next);
-    setApps(await listDesktopMcpIntegrations());
+    setApps(await listDesktopMcpIntegrations(customPaths));
     onFlashSaved('Rotated External MCP Bearer Token');
   };
 
@@ -144,8 +202,8 @@ export function ExternalMcpSettingsPanel({
     setBanner(null);
     sfx.play('ui_click');
     try {
-      const res = await installDesktopMcpIntegration(app.id);
-      setApps(await listDesktopMcpIntegrations());
+      const res = await installDesktopMcpIntegration(app.id, customPaths[app.id] ?? null);
+      setApps(await listDesktopMcpIntegrations(customPaths));
       setBanner({ kind: 'ok', text: res.message, detail: res.restartHint });
       onFlashSaved(res.message);
     } catch (err) {
@@ -160,8 +218,8 @@ export function ExternalMcpSettingsPanel({
     setBanner(null);
     sfx.play('ui_click');
     try {
-      const res = await uninstallDesktopMcpIntegration(app.id);
-      setApps(await listDesktopMcpIntegrations());
+      const res = await uninstallDesktopMcpIntegration(app.id, customPaths[app.id] ?? null);
+      setApps(await listDesktopMcpIntegrations(customPaths));
       setBanner({ kind: 'ok', text: res.message, detail: res.restartHint });
       onFlashSaved(res.message);
     } catch (err) {
@@ -332,18 +390,83 @@ export function ExternalMcpSettingsPanel({
 
                   {app.configPath && (
                     <div
-                      className="text-[10px] text-[#64748B] font-mono-tabular truncate"
+                      className="text-[10px] text-[#64748B] font-mono-tabular truncate flex items-center gap-1.5"
                       title={app.configPath}
                     >
-                      {app.configPath}
+                      {customPaths[app.id] && (
+                        <span className="text-[#2563EB] font-semibold shrink-0">[Custom]</span>
+                      )}
+                      <span className="truncate">{app.configPath}</span>
                     </div>
                   )}
 
                   {isExpanded && (
-                    <div className="space-y-2 pt-1">
+                    <div className="space-y-2.5 pt-1">
                       <p className="text-[11px] text-[#334155] leading-relaxed">
                         {app.setupInstructions}
                       </p>
+
+                      {app.supportsOneClick && (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between">
+                            <label className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
+                              Config File Path Override
+                            </label>
+                            {customPaths[app.id] && (
+                              <button
+                                type="button"
+                                onClick={() => void applyCustomPath(app.id, '')}
+                                className="inline-flex items-center gap-1 text-[10px] font-medium text-[#2563EB] hover:underline cursor-pointer"
+                              >
+                                <RotateCcw className="w-2.5 h-2.5" />
+                                <span>Reset auto-detected</span>
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={pathDrafts[app.id] ?? app.configPath ?? ''}
+                              onChange={(e) =>
+                                setPathDrafts((prev) => ({ ...prev, [app.id]: e.target.value }))
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  void applyCustomPath(
+                                    app.id,
+                                    pathDrafts[app.id] ?? app.configPath ?? '',
+                                  );
+                                }
+                              }}
+                              placeholder="Custom path to config file..."
+                              className="flex-1 min-w-0 h-7 px-2 rounded-md bg-white border border-[#CBD5E1] text-[10px] font-mono-tabular text-[#0F172A] outline-none focus:border-[#2563EB]"
+                            />
+                            {isTauriRuntime() && (
+                              <button
+                                type="button"
+                                onClick={() => void handleBrowseCustomPath(app.id)}
+                                className={`h-7 px-2 inline-flex items-center gap-1 text-[10px] font-medium shrink-0 cursor-pointer ${NORDIC.secondaryBtn}`}
+                                title="Browse for config file"
+                              >
+                                <FolderOpen className="w-3 h-3" />
+                                <span>Browse</span>
+                              </button>
+                            )}
+                            {pathDrafts[app.id] !== undefined &&
+                              pathDrafts[app.id] !== (app.configPath ?? '') && (
+                                <button
+                                  type="button"
+                                  onClick={() => void applyCustomPath(app.id, pathDrafts[app.id])}
+                                  className={`h-7 px-2 text-[10px] font-semibold shrink-0 cursor-pointer ${NORDIC.primaryBtn}`}
+                                >
+                                  Save
+                                </button>
+                              )}
+                          </div>
+                        </div>
+                      )}
+
                       <pre className="p-2.5 rounded-md bg-white border border-[#E2E8F0] text-[10px] font-mono-tabular text-[#0F172A] overflow-x-auto select-text">
                         {app.configSnippet}
                       </pre>

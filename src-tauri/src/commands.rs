@@ -617,21 +617,29 @@ pub async fn rotate_external_mcp_token(
 #[tauri::command]
 pub async fn list_desktop_mcp_integrations(
     ext_mcp: State<'_, Arc<ExternalMcpManager>>,
+    custom_paths: Option<std::collections::HashMap<String, String>>,
 ) -> AppResult<Vec<DesktopAppIntegration>> {
     let status = ext_mcp.status().await?;
-    Ok(list_desktop_app_integrations(&status))
+    Ok(list_desktop_app_integrations(
+        &status,
+        custom_paths.as_ref(),
+    ))
 }
 
 #[tauri::command]
 pub async fn install_desktop_mcp_integration(
     ext_mcp: State<'_, Arc<ExternalMcpManager>>,
     app_id: String,
+    custom_config_path: Option<String>,
 ) -> AppResult<DesktopAppActionResult> {
     let status = ext_mcp.status().await?;
-    install_desktop_app_mcp(&app_id, &status)
+    install_desktop_app_mcp(&app_id, &status, custom_config_path.as_deref())
 }
 
 #[tauri::command]
-pub fn uninstall_desktop_mcp_integration(app_id: String) -> AppResult<DesktopAppActionResult> {
-    uninstall_desktop_app_mcp(&app_id)
+pub fn uninstall_desktop_mcp_integration(
+    app_id: String,
+    custom_config_path: Option<String>,
+) -> AppResult<DesktopAppActionResult> {
+    uninstall_desktop_app_mcp(&app_id, custom_config_path.as_deref())
 }

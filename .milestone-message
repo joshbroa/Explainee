@@ -1,1 +1,1 @@
-Milestone 8 (v0.8.0): Dedicated External Authoring MCP Server (24 Tools + Headless Stdio Binary + Isolated Streamable HTTP Server + Course/Lesson Tags + 1-Click Desktop AI App Connectors in Settings)
+Milestone 8 (v0.8.1): Fix Windows MSIX/Claude-Data Config Detection + Multi-Path Probing (Windsurf/VS Code Insiders) + Custom Config Path Override in External MCP Settings

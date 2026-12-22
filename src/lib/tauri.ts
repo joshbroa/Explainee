@@ -3899,12 +3899,17 @@ export async function rotateExternalMcpToken(): Promise<ExternalMcpStatus> {
   return buildBrowserExternalMcpStatus(s);
 }
 
-export async function listDesktopMcpIntegrations(): Promise<DesktopAppIntegration[]> {
+export async function listDesktopMcpIntegrations(
+  customPaths?: Record<string, string>,
+): Promise<DesktopAppIntegration[]> {
   if (isTauriRuntime()) {
-    return invoke<DesktopAppIntegration[]>('list_desktop_mcp_integrations');
+    return invoke<DesktopAppIntegration[]>('list_desktop_mcp_integrations', {
+      customPaths: customPaths ?? null,
+    });
   }
   const s = readBrowserExtMcp();
   const st = buildBrowserExternalMcpStatus(s);
+  const pathOr = (id: string, fallback: string) => customPaths?.[id]?.trim() || fallback;
   const stdioSnippet = JSON.stringify(
     {
       mcpServers: {
@@ -3946,7 +3951,10 @@ export async function listDesktopMcpIntegrations(): Promise<DesktopAppIntegratio
       supportsOneClick: true,
       detected: true,
       connected: isConn('claude_desktop'),
-      configPath: 'C:\\Users\\Learner\\AppData\\Roaming\\Claude\\claude_desktop_config.json',
+      configPath: pathOr(
+        'claude_desktop',
+        'C:\\Users\\Learner\\AppData\\Local\\Claude-Data\\claude_pzs8sxrjxfjjc\\claude_desktop_config.json',
+      ),
       configSnippet: stdioSnippet,
       setupInstructions:
         "Click 'Add to Claude Desktop', then restart Claude Desktop. Explainee's authoring tools will appear automatically in every chat and Claude Project — even when Explainee is closed.",
@@ -3972,7 +3980,7 @@ export async function listDesktopMcpIntegrations(): Promise<DesktopAppIntegratio
       supportsOneClick: true,
       detected: true,
       connected: isConn('claude_code'),
-      configPath: 'C:\\Users\\Learner\\.claude.json',
+      configPath: pathOr('claude_code', 'C:\\Users\\Learner\\.claude.json'),
       configSnippet: stdioSnippet,
       setupInstructions:
         "Click 'Add to Claude Code' to register explainee-authoring in ~/.claude.json, then start a new Claude Code session.",
@@ -3985,7 +3993,7 @@ export async function listDesktopMcpIntegrations(): Promise<DesktopAppIntegratio
       supportsOneClick: true,
       detected: true,
       connected: isConn('codex'),
-      configPath: 'C:\\Users\\Learner\\.codex\\config.toml',
+      configPath: pathOr('codex', 'C:\\Users\\Learner\\.codex\\config.toml'),
       configSnippet: codexSnippet,
       setupInstructions:
         'Click \'Add to Codex\' to append [mcp_servers."explainee-authoring"] safely to ~/.codex/config.toml, then restart Codex.',
@@ -3998,7 +4006,7 @@ export async function listDesktopMcpIntegrations(): Promise<DesktopAppIntegratio
       supportsOneClick: true,
       detected: false,
       connected: isConn('cursor'),
-      configPath: 'C:\\Users\\Learner\\.cursor\\mcp.json',
+      configPath: pathOr('cursor', 'C:\\Users\\Learner\\.cursor\\mcp.json'),
       configSnippet: stdioSnippet,
       setupInstructions:
         "Click 'Add to Cursor' to register explainee-authoring in ~/.cursor/mcp.json, then reload Cursor MCP tools.",
@@ -4011,7 +4019,7 @@ export async function listDesktopMcpIntegrations(): Promise<DesktopAppIntegratio
       supportsOneClick: true,
       detected: false,
       connected: isConn('windsurf'),
-      configPath: 'C:\\Users\\Learner\\.codeium\\windsurf\\mcp_config.json',
+      configPath: pathOr('windsurf', 'C:\\Users\\Learner\\.codeium\\windsurf\\mcp_config.json'),
       configSnippet: stdioSnippet,
       setupInstructions:
         "Click 'Add to Windsurf' to register explainee-authoring in ~/.codeium/windsurf/mcp_config.json, then refresh Cascade MCP.",
@@ -4024,7 +4032,7 @@ export async function listDesktopMcpIntegrations(): Promise<DesktopAppIntegratio
       supportsOneClick: true,
       detected: true,
       connected: isConn('vscode'),
-      configPath: 'C:\\Users\\Learner\\AppData\\Roaming\\Code\\User\\mcp.json',
+      configPath: pathOr('vscode', 'C:\\Users\\Learner\\AppData\\Roaming\\Code\\User\\mcp.json'),
       configSnippet: vscodeSnippet,
       setupInstructions:
         "Click 'Add to VS Code' to add explainee-authoring into VS Code's User mcp.json, then start the server from Copilot Agent mode.",
@@ -4034,9 +4042,13 @@ export async function listDesktopMcpIntegrations(): Promise<DesktopAppIntegratio
 
 export async function installDesktopMcpIntegration(
   appId: string,
+  customConfigPath?: string | null,
 ): Promise<DesktopAppActionResult> {
   if (isTauriRuntime()) {
-    return invoke<DesktopAppActionResult>('install_desktop_mcp_integration', { appId });
+    return invoke<DesktopAppActionResult>('install_desktop_mcp_integration', {
+      appId,
+      customConfigPath: customConfigPath?.trim() || null,
+    });
   }
   const s = readBrowserExtMcp();
   if (!s.connectedApps.includes(appId)) {
@@ -4046,7 +4058,7 @@ export async function installDesktopMcpIntegration(
   return {
     appId,
     connected: true,
-    configPath: '(browser preview simulated config)',
+    configPath: customConfigPath?.trim() || '(browser preview simulated config)',
     message: `Connected Explainee Authoring MCP to ${appId}.`,
     restartHint: 'Restart the desktop app to activate Explainee authoring tools.',
   };
@@ -4054,9 +4066,13 @@ export async function installDesktopMcpIntegration(
 
 export async function uninstallDesktopMcpIntegration(
   appId: string,
+  customConfigPath?: string | null,
 ): Promise<DesktopAppActionResult> {
   if (isTauriRuntime()) {
-    return invoke<DesktopAppActionResult>('uninstall_desktop_mcp_integration', { appId });
+    return invoke<DesktopAppActionResult>('uninstall_desktop_mcp_integration', {
+      appId,
+      customConfigPath: customConfigPath?.trim() || null,
+    });
   }
   const s = readBrowserExtMcp();
   s.connectedApps = s.connectedApps.filter((id) => id !== appId);
@@ -4064,9 +4080,19 @@ export async function uninstallDesktopMcpIntegration(
   return {
     appId,
     connected: false,
-    configPath: '(browser preview simulated config)',
+    configPath: customConfigPath?.trim() || '(browser preview simulated config)',
     message: `Disconnected Explainee Authoring MCP from ${appId}.`,
     restartHint: 'Restart the desktop app for the removal to take effect.',
   };
+}
+
+export async function pickCustomMcpConfigFile(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await openDialog({
+    multiple: false,
+    directory: false,
+    filters: [{ name: 'MCP Config Files', extensions: ['json', 'toml'] }],
+  });
+  return typeof selected === 'string' ? selected : null;
 }
 
