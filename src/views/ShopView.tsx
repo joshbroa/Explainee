@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   Check,
   Gem,
-  Package,
   Shield,
   Sparkles,
   Zap,
@@ -10,6 +9,8 @@ import {
 import { sfx } from '../audio/sfx';
 import { AgentPortrait } from '../components/agents/AgentPortrait';
 import { UserProfileAvatar } from '../components/avatar/UserProfileAvatar';
+import { ChestArtwork } from '../components/gamification/ChestArtwork';
+import { CHEST_RARITIES } from '../components/gamification/chestRarity';
 import { ChestVaultPane } from '../components/gamification/ChestVaultPane';
 import {
   equipAgent,
@@ -186,7 +187,7 @@ export function ShopView({
           {tab === 'all' && pendingCount > 0 && (
             <div className="px-4 py-3 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF]/60 flex items-center justify-between gap-4">
               <div className="flex items-center gap-3">
-                <Package className="w-5 h-5 text-[#2563EB] shrink-0" />
+                <ChestArtwork variant="daily" state="charging" size={44} className="shrink-0" />
                 <div>
                   <div className="text-[13px] font-semibold text-[#0F172A]">
                     {pendingCount} {pendingCount === 1 ? 'Chest' : 'Chests'} waiting in your Chest
@@ -228,22 +229,42 @@ export function ShopView({
                   const freezeFull = isFreeze && profile.streakFreezes >= 2;
                   const canAfford = profile.gems >= item.priceGems;
                   const Icon = isFreeze ? Shield : Zap;
+                  const rarityStyle = isFreeze
+                    ? CHEST_RARITIES.rare
+                    : (item.multiplier ?? 1) >= 3
+                      ? CHEST_RARITIES.epic
+                      : (item.multiplier ?? 1) >= 2
+                        ? CHEST_RARITIES.rare
+                        : CHEST_RARITIES.common;
                   return (
                     <div
                       key={item.id}
-                      className="p-3.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] flex flex-col justify-between gap-3"
+                      style={{
+                        borderColor: rarityStyle.border,
+                        borderTopColor: rarityStyle.accent,
+                        backgroundColor: rarityStyle.bg,
+                      }}
+                      className="p-3.5 rounded-lg border border-t-[3px] flex flex-col justify-between gap-3"
                     >
                       <div className="space-y-1.5">
-                        <div className="flex items-center justify-between">
-                          <Icon className="w-4 h-4 text-[#2563EB]" />
-                          {isFreeze && (
-                            <span className="text-[10px] font-semibold text-[#0284C7] font-mono-tabular">
-                              {profile.streakFreezes}/2 owned
+                        <div className="flex items-center justify-between gap-2">
+                          <Icon className="w-4 h-4" style={{ color: rarityStyle.accent }} />
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              style={{ color: rarityStyle.text }}
+                              className="text-[10px] font-bold uppercase tracking-wide"
+                            >
+                              {rarityStyle.label}
                             </span>
-                          )}
+                            {isFreeze && (
+                              <span className="text-[10px] font-semibold text-[#0284C7] font-mono-tabular">
+                                · {profile.streakFreezes}/2
+                              </span>
+                            )}
+                          </div>
                         </div>
                         <div className="text-[13px] font-semibold text-[#0F172A]">{item.name}</div>
-                        <p className="text-[11px] text-[#64748B] leading-snug">
+                        <p className="text-[11px] text-[#475569] leading-snug">
                           {item.description}
                         </p>
                       </div>

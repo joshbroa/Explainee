@@ -1221,8 +1221,14 @@ pub async fn send_mentor_message(
     input: SendMentorMessageInput,
 ) -> AppResult<LessonSessionView> {
     let trimmed = input.user_text.trim();
-    if trimmed.is_empty() {
-        return Err(AppError::Validation("Message cannot be empty".into()));
+    let has_whiteboard_input = input
+        .whiteboard_png_base64
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    if trimmed.is_empty() && !has_whiteboard_input {
+        return Err(AppError::Validation(
+            "Message cannot be empty — type a question or share your whiteboard.".into(),
+        ));
     }
 
     let (lesson_id, _idx, _plan_json, state_json, _status) =
@@ -1288,11 +1294,16 @@ pub async fn send_mentor_message(
         .into_iter()
         .rev()
         .map(|m| {
-            format!(
-                "{}: {}",
-                if m.sender_role == "user" { "LEARNER" } else { "COACH VERA" },
-                m.content
-            )
+            let role = if m.sender_role == "user" { "LEARNER" } else { "COACH VERA" };
+            if m.content.trim().is_empty() && m.has_whiteboard {
+                format!("{role}: [Shared whiteboard drawing]")
+            } else {
+                format!(
+                    "{role}: {}{}",
+                    m.content,
+                    if m.has_whiteboard { " [with whiteboard drawing]" } else { "" }
+                )
+            }
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -1313,7 +1324,12 @@ pub async fn send_mentor_message(
         .join("\n");
 
     let mentor_reply = if provider_id == "mock_demo" {
-        if remaining == 0 {
+        if wb_rel.is_some() && trimmed.is_empty() {
+            format!(
+                "I can see the whiteboard sketch you shared for '{}'! Now try turning what you drew into one crisp causal statement for the student — what exact condition links those pieces together? ({} point{} left.)",
+                concept.title, remaining, if remaining == 1 { "" } else { "s" }
+            )
+        } else if remaining == 0 {
             "You've already covered every core point for this concept! Feel free to advance to the next step whenever you're ready.".into()
         } else {
             let turn_count = all_concept_msgs
@@ -1352,14 +1368,20 @@ If a whiteboard image is attached, inspect it via Read and comment specifically 
 Concept Mentor context: {}",
             concept.mentor_prompt_context
         );
+        let learner_msg_for_prompt = if trimmed.is_empty() && wb_rel.is_some() {
+            "(No typed text — learner shared their current whiteboard drawing directly with you. Inspect the attached PNG carefully via Read and give concise, spoiler-free Socratic feedback on what they drew.)"
+        } else {
+            trimmed
+        };
         let prompt = format!(
-            "CONCEPT: {}\nSPOILER-FREE GOAL: {}\nREMAINING UNEXPLAINED POINTS ({}):\n{}\n\nRECENT MENTOR CHAT:\n{}\n\nLATEST LEARNER MESSAGE: {}",
+            "CONCEPT: {}\nSPOILER-FREE GOAL: {}\nREMAINING UNEXPLAINED POINTS ({}):\n{}\n\nRECENT MENTOR CHAT:\n{}\n\nLATEST LEARNER MESSAGE: {}\nWHITEBOARD_ATTACHED: {}",
             concept.title,
             concept.teaching_goal,
             remaining,
             hidden_criteria_for_mentor,
             mentor_history,
-            trimmed
+            learner_msg_for_prompt,
+            wb_rel.is_some()
         );
 
         let resp = provider
@@ -2114,5 +2136,27 @@ mod tests {
             .unwrap();
         assert!(wb_msg.has_whiteboard);
         assert_eq!(wb_msg.content, "");
+
+        // Whiteboard-only mentor message with empty user_text MUST succeed!
+        let wb_mentor = send_mentor_message(
+            &db,
+            SendMentorMessageInput {
+                session_id: s3.session_id.clone(),
+                concept_id: concept.id.clone(),
+                user_text: "".into(),
+                whiteboard_png_base64: Some(tiny_png_b64.into()),
+                whiteboard_strokes_json: Some("[]".into()),
+            },
+        )
+        .await
+        .unwrap();
+        let wb_mentor_msg = wb_mentor
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.channel == "mentor" && m.sender_role == "user")
+            .unwrap();
+        assert!(wb_mentor_msg.has_whiteboard);
+        assert_eq!(wb_mentor_msg.content, "");
     }
 }

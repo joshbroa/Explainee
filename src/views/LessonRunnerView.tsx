@@ -10,7 +10,10 @@ import {
   TIMER_STAGES,
   TimerStageId,
 } from '../components/teaching/StudentChatPane';
-import { TeachingMentorPane } from '../components/teaching/TeachingMentorPane';
+import {
+  PendingMentorMessage,
+  TeachingMentorPane,
+} from '../components/teaching/TeachingMentorPane';
 import {
   WhiteboardHandle,
   WhiteboardPane,
@@ -51,6 +54,49 @@ interface LessonRunnerViewProps {
   onExitLesson: () => void;
 }
 
+interface ConceptWorkspaceDraft {
+  strokes: WhiteboardStroke[];
+  studentDraft: string;
+  mentorDraft: string;
+}
+
+const RIGHT_SPLIT_STORAGE_KEY = 'explainee_arena_right_split_pct_v1';
+
+function readInitialRightSplitPct(): number {
+  try {
+    const raw = window.localStorage.getItem(RIGHT_SPLIT_STORAGE_KEY);
+    if (raw) {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed >= 22 && parsed <= 78) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return 54;
+}
+
+function readPersistedLessonWork(sessionId: string): Record<string, ConceptWorkspaceDraft> {
+  try {
+    const raw = window.sessionStorage.getItem(`explainee_lesson_work_${sessionId}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, ConceptWorkspaceDraft>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writePersistedLessonWork(
+  sessionId: string,
+  map: Record<string, ConceptWorkspaceDraft>,
+): void {
+  try {
+    window.sessionStorage.setItem(`explainee_lesson_work_${sessionId}`, JSON.stringify(map));
+  } catch {
+    // ignore quota errors
+  }
+}
+
 export function LessonRunnerView({
   session,
   profile,
@@ -61,13 +107,18 @@ export function LessonRunnerView({
   onExitLesson,
 }: LessonRunnerViewProps) {
   const [swappedFocus, setSwappedFocus] = useState(false);
-  const [studentDraft, setStudentDraft] = useState('');
-  const [strokes, setStrokes] = useState<WhiteboardStroke[]>([]);
+  const [rightSplitPct, setRightSplitPct] = useState<number>(() => readInitialRightSplitPct());
+  const [isDraggingSplit, setIsDraggingSplit] = useState(false);
+  const rightColRef = useRef<HTMLDivElement | null>(null);
+
+  const [workByConcept, setWorkByConcept] = useState<Record<string, ConceptWorkspaceDraft>>(() =>
+    readPersistedLessonWork(session.sessionId),
+  );
   const [boardNotice, setBoardNotice] = useState<string | null>(null);
   const [sendingStudent, setSendingStudent] = useState(false);
   const [sendingMentor, setSendingMentor] = useState(false);
   const [pendingStudentMsg, setPendingStudentMsg] = useState<PendingStudentMessage | null>(null);
-  const [pendingMentorText, setPendingMentorText] = useState<string | null>(null);
+  const [pendingMentorMsg, setPendingMentorMsg] = useState<PendingMentorMessage | null>(null);
   const [providerError, setProviderError] = useState<string | null>(null);
   const [flyingGems, setFlyingGems] = useState<FlyingGemBurst[]>([]);
 
@@ -101,6 +152,106 @@ export function LessonRunnerView({
 
   const activeStep = session.steps[session.currentStepIndex];
   const activeConcept = session.concepts.find((c) => c.id === activeStep?.conceptId) ?? null;
+  const activeConceptId = activeConcept?.id ?? '__none__';
+
+  // Reload per-session work cache if switching to a different lesson session
+  useEffect(() => {
+    setWorkByConcept(readPersistedLessonWork(session.sessionId));
+  }, [session.sessionId]);
+
+  // Persist per-concept drafts & whiteboard strokes cleanly across Learn <-> Teach switches and navigation
+  useEffect(() => {
+    writePersistedLessonWork(session.sessionId, workByConcept);
+  }, [session.sessionId, workByConcept]);
+
+  const currentWork: ConceptWorkspaceDraft = workByConcept[activeConceptId] ?? {
+    strokes: [],
+    studentDraft: '',
+    mentorDraft: '',
+  };
+  const strokes = currentWork.strokes;
+  const studentDraft = currentWork.studentDraft;
+  const mentorDraft = currentWork.mentorDraft;
+
+  const setStrokes = useCallback(
+    (updater: WhiteboardStroke[] | ((prev: WhiteboardStroke[]) => WhiteboardStroke[])) => {
+      setWorkByConcept((prevMap) => {
+        const cur = prevMap[activeConceptId] ?? {
+          strokes: [],
+          studentDraft: '',
+          mentorDraft: '',
+        };
+        const nextStrokes = typeof updater === 'function' ? updater(cur.strokes) : updater;
+        return {
+          ...prevMap,
+          [activeConceptId]: { ...cur, strokes: nextStrokes },
+        };
+      });
+    },
+    [activeConceptId],
+  );
+
+  const setStudentDraft = useCallback(
+    (next: string) => {
+      setWorkByConcept((prevMap) => {
+        const cur = prevMap[activeConceptId] ?? {
+          strokes: [],
+          studentDraft: '',
+          mentorDraft: '',
+        };
+        return {
+          ...prevMap,
+          [activeConceptId]: { ...cur, studentDraft: next },
+        };
+      });
+    },
+    [activeConceptId],
+  );
+
+  const setMentorDraft = useCallback(
+    (next: string) => {
+      setWorkByConcept((prevMap) => {
+        const cur = prevMap[activeConceptId] ?? {
+          strokes: [],
+          studentDraft: '',
+          mentorDraft: '',
+        };
+        return {
+          ...prevMap,
+          [activeConceptId]: { ...cur, mentorDraft: next },
+        };
+      });
+    },
+    [activeConceptId],
+  );
+
+  const handleStartSplitDrag = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDraggingSplit(true);
+    const onMove = (ev: PointerEvent) => {
+      const col = rightColRef.current;
+      if (!col) return;
+      const rect = col.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      const pct = Math.max(22, Math.min(78, ((ev.clientY - rect.top) / rect.height) * 100));
+      const rounded = Math.round(pct * 10) / 10;
+      setRightSplitPct(rounded);
+      try {
+        window.localStorage.setItem(RIGHT_SPLIT_STORAGE_KEY, String(rounded));
+      } catch {
+        // ignore
+      }
+    };
+    const onUp = () => {
+      setIsDraggingSplit(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }, []);
 
   // Alt+W toggles Whiteboard <-> Student Chat focus in Teach steps
   useEffect(() => {
@@ -167,11 +318,11 @@ export function LessonRunnerView({
       timerCacheRef.current[activeConcept.id] = pick;
     }
 
-    setStrokes([]);
-    setStudentDraft('');
     setPendingStudentMsg(null);
-    setPendingMentorText(null);
+    setPendingMentorMsg(null);
     setBoardNotice(null);
+    // NOTE: Do NOT wipe strokes / studentDraft / mentorDraft when switching steps!
+    // Learners often jump back to a Learn step mid-answer and return expecting their draft & board intact.
     // Only stop speech when entering non-Learn steps! Parent useEffect runs AFTER
     // child LessonLearningView's mount useEffect, so calling stopSpeaking() on a
     // 'learn' step would immediately cancel LessonLearningView's autoplay narration.
@@ -310,7 +461,7 @@ export function LessonRunnerView({
       setBoardNotice('Could not restore whiteboard strokes');
       window.setTimeout(() => setBoardNotice(null), 2400);
     }
-  }, []);
+  }, [setStrokes]);
 
   const handleAdvanceStep = useCallback(async () => {
     stopSpeaking();
@@ -402,8 +553,9 @@ export function LessonRunnerView({
     if (!activeConcept) return false;
     const snapshotPng = whiteboardRef.current?.exportSnapshotPngBase64() ?? null;
     const strokesJson = whiteboardRef.current?.exportStrokesJson() ?? null;
+    if (!text.trim() && !snapshotPng) return false;
 
-    setPendingMentorText(text);
+    setPendingMentorMsg({ text, whiteboardPreviewDataUrl: snapshotPng });
     setSendingMentor(true);
     setProviderError(null);
     sfx.play('ui_click');
@@ -416,12 +568,12 @@ export function LessonRunnerView({
         whiteboardPngBase64: snapshotPng,
         whiteboardStrokesJson: strokesJson,
       });
-      setPendingMentorText(null);
+      setPendingMentorMsg(null);
       sfx.play('ui_click');
       onSessionUpdate(updated);
       return true;
     } catch (err) {
-      setPendingMentorText(null);
+      setPendingMentorMsg(null);
       setProviderError(err instanceof Error ? err.message : String(err));
       return false;
     } finally {
@@ -576,19 +728,73 @@ export function LessonRunnerView({
           {swappedFocus ? whiteboardPane(true) : chatPane(true)}
         </div>
 
-        <div className={`w-[40%] h-full min-w-0 min-h-0 flex flex-col ${NORDIC.rightColGap}`}>
-          <div className="h-[56%] min-h-0 w-full flex flex-col">
+        <div
+          ref={rightColRef}
+          className={`w-[40%] h-full min-w-0 min-h-0 flex flex-col bg-[#E2E8F0] ${
+            isDraggingSplit ? 'select-none' : ''
+          }`}
+        >
+          <div
+            style={{ height: `${rightSplitPct}%` }}
+            className="min-h-0 w-full flex flex-col shrink-0"
+          >
             {swappedFocus ? chatPane(false) : whiteboardPane(false)}
           </div>
-          <div className="h-[44%] min-h-0 w-full flex flex-col">
+
+          {/* Draggable horizontal split handle between top-right pane and Mentor Chat */}
+          <div
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="Resize mentor chat height"
+            aria-valuenow={Math.round(100 - rightSplitPct)}
+            aria-valuemin={22}
+            aria-valuemax={78}
+            tabIndex={0}
+            onPointerDown={handleStartSplitDrag}
+            onDoubleClick={() => {
+              setRightSplitPct(54);
+              try {
+                window.localStorage.setItem(RIGHT_SPLIT_STORAGE_KEY, '54');
+              } catch {
+                // ignore
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setRightSplitPct((p) => Math.max(22, p - 4));
+              } else if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setRightSplitPct((p) => Math.min(78, p + 4));
+              }
+            }}
+            title="Drag up or down to resize Mentor Chat (double-click to reset)"
+            className={`h-2 shrink-0 w-full cursor-row-resize flex items-center justify-center group transition-colors select-none ${
+              isDraggingSplit ? 'bg-[#DBEAFE]' : 'bg-[#F1F5F9] hover:bg-[#E2E8F0]'
+            }`}
+          >
+            <div
+              className={`w-10 h-1 rounded-full transition-colors ${
+                isDraggingSplit
+                  ? 'bg-[#2563EB]'
+                  : 'bg-[#CBD5E1] group-hover:bg-[#64748B]'
+              }`}
+            />
+          </div>
+
+          <div className="flex-1 min-h-0 w-full flex flex-col">
             <TeachingMentorPane
               mentorAgentId={profile.activeMentorAgentId}
               snapshot={snapshot}
               messages={mentorMessages}
-              pendingUserText={pendingMentorText}
+              pendingUserMessage={pendingMentorMsg}
               settings={settings}
               sending={sendingMentor}
+              boardEdited={strokes.length > 0}
+              draft={mentorDraft}
+              onDraftChange={setMentorDraft}
               onSendMentorMessage={handleSendMentorMessage}
+              onLoadWhiteboardSnapshot={handleLoadWhiteboardSnapshot}
             />
           </div>
         </div>

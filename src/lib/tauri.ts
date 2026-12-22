@@ -2020,6 +2020,20 @@ export async function advanceLessonStep(
     session.status = 'completed';
     session.totalXpEarned += 60;
     store.bootstrap.profile.xp += 60;
+    store.bootstrap.profile.streakCount += 1;
+    store.bootstrap.profile.gems += 20;
+    const g = readBrowserGamification();
+    g.bestStreak = Math.max(g.bestStreak, store.bootstrap.profile.streakCount);
+    if (!g.pendingChests.some((c) => c.chestSource === 'daily_streak')) {
+      g.pendingChests.unshift({
+        id: makeUuid(),
+        chestSource: 'daily_streak',
+        label: `Day ${store.bootstrap.profile.streakCount} Daily Chest`,
+        milestoneLevel: null,
+        createdAt: new Date().toISOString(),
+      });
+    }
+    writeBrowserGamification(g);
     const lesson = store.lessons.find((l) => l.id === session.lessonId);
     if (lesson) lesson.status = 'completed';
     writeBrowserStore(store);
@@ -2061,6 +2075,9 @@ export async function submitTeachingReply(input: {
   const sessions = readBrowserSessions();
   const session = sessions[input.sessionId];
   if (!session) throw new Error('Session not found');
+  if (!input.userText.trim() && !input.whiteboardPngBase64) {
+    throw new Error('Message cannot be empty — type a question or share your whiteboard.');
+  }
   const store = readBrowserStore();
   const concept = store.concepts.find((c) => c.id === input.conceptId);
   if (!concept) throw new Error('Concept not found');
@@ -2227,6 +2244,9 @@ export async function sendMentorMessage(input: {
   const sessions = readBrowserSessions();
   const session = sessions[input.sessionId];
   if (!session) throw new Error('Session not found');
+  if (!input.userText.trim() && !input.whiteboardPngBase64) {
+    throw new Error('Message cannot be empty — type a question or share your whiteboard.');
+  }
 
   session.messages.push({
     id: makeUuid(),
@@ -2675,6 +2695,9 @@ export async function submitConsolidationAnswer(input: {
   if (!session || session.sessionId !== input.sessionId) {
     throw new Error('Consolidation session not found');
   }
+  if (!input.userText.trim() && !input.whiteboardPngBase64) {
+    throw new Error('Message cannot be empty — type a question or share your whiteboard.');
+  }
   const item = session.items[session.currentItemIndex];
   const isFirst = !item.firstAttemptDone;
   const wasMastered = item.mastered;
@@ -2866,6 +2889,9 @@ export async function sendConsolidationMentorMessage(input: {
   if (!session || session.sessionId !== input.sessionId) {
     throw new Error('Consolidation session not found');
   }
+  if (!input.userText.trim() && !input.whiteboardPngBase64) {
+    throw new Error('Message cannot be empty — type a question or share your whiteboard.');
+  }
   const item = session.items[session.currentItemIndex];
   const remaining = Math.max(0, item.criteria.length - item.clearedIndices.length);
   const mentorTurns = session.messages.filter(
@@ -2906,9 +2932,11 @@ export async function sendConsolidationMentorMessage(input: {
     channel: 'mentor',
     senderRole: 'mentor',
     content:
-      remaining === 0
-        ? "You've already covered every core point on this recall card! Click Next Card whenever you're ready."
-        : hints[mentorTurns % hints.length],
+      Boolean(input.whiteboardPngBase64) && !input.userText.trim()
+        ? `I can see your whiteboard sketch for '${item.conceptTitle}'! Now translate what you drew into one crisp causal statement before sending your answer.`
+        : remaining === 0
+          ? "You've already covered every core point on this recall card! Click Next Card whenever you're ready."
+          : hints[mentorTurns % hints.length],
     hasWhiteboard: false,
     whiteboardPreviewDataUrl: null,
     whiteboardStrokesJson: null,
@@ -2941,6 +2969,23 @@ export async function advanceConsolidationItem(
   if (nextIdx >= session.items.length) {
     session.status = 'completed';
     session.totalXpEarned += 25;
+    const store = readBrowserStore();
+    store.bootstrap.profile.xp += 25;
+    store.bootstrap.profile.streakCount += 1;
+    store.bootstrap.profile.gems += 20;
+    const g = readBrowserGamification();
+    g.bestStreak = Math.max(g.bestStreak, store.bootstrap.profile.streakCount);
+    if (!g.pendingChests.some((c) => c.chestSource === 'daily_streak')) {
+      g.pendingChests.unshift({
+        id: makeUuid(),
+        chestSource: 'daily_streak',
+        label: `Day ${store.bootstrap.profile.streakCount} Daily Chest`,
+        milestoneLevel: null,
+        createdAt: new Date().toISOString(),
+      });
+    }
+    writeBrowserGamification(g);
+    writeBrowserStore(store);
     writeBrowserConsolidation(session);
     return toBrowserConsolidationView(session);
   }

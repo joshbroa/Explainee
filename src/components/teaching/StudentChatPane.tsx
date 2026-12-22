@@ -348,7 +348,9 @@ export function StudentChatPane({
                   style={{ borderColor: ratingSpec.hex }}
                   className={`px-3.5 py-2.5 border-2 text-[13px] leading-[1.5] select-text ${NORDIC.bubbleRadiusUser} ${NORDIC.userBubbleBg}`}
                 >
-                  {msg.content.trim().length > 0 && <div>{msg.content}</div>}
+                  {msg.content.trim().length > 0 && (
+                    <div className="whitespace-pre-wrap break-words">{msg.content}</div>
+                  )}
 
                   {/* Clickable Whiteboard Snapshot Thumbnail (loads strokes back onto whiteboard!) */}
                   {msg.hasWhiteboard && msg.whiteboardPreviewDataUrl ? (
@@ -545,7 +547,9 @@ export function StudentChatPane({
         {pendingUserMessage && (
           <div className="flex flex-col items-end">
             <div className="max-w-[84%] px-3.5 py-2.5 border-2 border-[#CBD5E1] text-[13px] leading-[1.5] bg-white text-[#0F172A] rounded-[12px] rounded-tr-[4px] select-text">
-              {pendingUserMessage.text.trim().length > 0 && <div>{pendingUserMessage.text}</div>}
+              {pendingUserMessage.text.trim().length > 0 && (
+                <div className="whitespace-pre-wrap break-words">{pendingUserMessage.text}</div>
+              )}
               {pendingUserMessage.whiteboardPreviewDataUrl && (
                 <div className={`${pendingUserMessage.text.trim().length > 0 ? 'mt-2 ' : ''}rounded-md overflow-hidden border border-[#E2E8F0] bg-white`}>
                   <img

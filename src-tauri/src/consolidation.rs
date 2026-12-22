@@ -1168,8 +1168,14 @@ pub async fn send_consolidation_mentor_message(
     input: SendConsolidationMentorMessageInput,
 ) -> AppResult<ConsolidationSessionView> {
     let trimmed = input.user_text.trim();
-    if trimmed.is_empty() {
-        return Err(AppError::Validation("Message cannot be empty".into()));
+    let has_whiteboard_input = input
+        .whiteboard_png_base64
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    if trimmed.is_empty() && !has_whiteboard_input {
+        return Err(AppError::Validation(
+            "Message cannot be empty — type a question or share your whiteboard.".into(),
+        ));
     }
 
     let (status, current_idx, items, mut messages, total_gems, total_xp) =
@@ -1188,7 +1194,8 @@ pub async fn send_consolidation_mentor_message(
             image_paths.push(full);
         }
     }
-    let wb_strokes = if wb_rel.is_some() {
+    let has_wb = wb_rel.is_some();
+    let wb_strokes = if has_wb {
         input.whiteboard_strokes_json.clone()
     } else {
         None
@@ -1201,7 +1208,7 @@ pub async fn send_consolidation_mentor_message(
         channel: "mentor".into(),
         sender_role: "user".into(),
         content: trimmed.to_string(),
-        has_whiteboard: wb_rel.is_some(),
+        has_whiteboard: has_wb,
         whiteboard_snapshot_path: wb_rel,
         whiteboard_preview_data_url: None,
         whiteboard_strokes_json: wb_strokes,
@@ -1232,11 +1239,16 @@ pub async fn send_consolidation_mentor_message(
         .into_iter()
         .rev()
         .map(|m| {
-            format!(
-                "{}: {}",
-                if m.sender_role == "user" { "LEARNER" } else { "COACH VERA" },
-                m.content
-            )
+            let role = if m.sender_role == "user" { "LEARNER" } else { "COACH VERA" };
+            if m.content.trim().is_empty() && m.has_whiteboard {
+                format!("{role}: [Shared whiteboard drawing]")
+            } else {
+                format!(
+                    "{role}: {}{}",
+                    m.content,
+                    if m.has_whiteboard { " [with whiteboard drawing]" } else { "" }
+                )
+            }
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -1251,7 +1263,12 @@ pub async fn send_consolidation_mentor_message(
         .join("\n");
 
     let mentor_reply = if provider_id == "mock_demo" {
-        if remaining == 0 {
+        if has_wb && trimmed.is_empty() {
+            format!(
+                "I can see your whiteboard sketch for '{}'! Try linking what you drew to the exact condition or variable relationship before sending your recall answer. ({} point{} remaining.)",
+                item.concept_title, remaining, if remaining == 1 { "" } else { "s" }
+            )
+        } else if remaining == 0 {
             "You've already covered every core point on this recall card! Click Next Card whenever you're ready.".into()
         } else {
             let turn_count = messages
@@ -1284,14 +1301,20 @@ ANTI-SPOILER GUARDRAIL: You see the hidden remaining mark-scheme points strictly
 If a whiteboard image is attached, inspect it via Read and comment specifically on their sketch."
         );
 
+        let learner_msg_for_prompt = if trimmed.is_empty() && has_wb {
+            "(No typed text — learner shared their current whiteboard drawing directly with you. Inspect the attached PNG carefully via Read and give concise, spoiler-free Socratic feedback on what they drew.)"
+        } else {
+            trimmed
+        };
         let prompt = format!(
-            "RECALL CONCEPT: {}\nSPOILER-FREE GOAL: {}\nREMAINING UNEXPLAINED POINTS ({}):\n{}\n\nRECENT MENTOR CHAT:\n{}\n\nLATEST LEARNER MESSAGE: {}",
+            "RECALL CONCEPT: {}\nSPOILER-FREE GOAL: {}\nREMAINING UNEXPLAINED POINTS ({}):\n{}\n\nRECENT MENTOR CHAT:\n{}\n\nLATEST LEARNER MESSAGE: {}\nWHITEBOARD_ATTACHED: {}",
             item.concept_title,
             item.teaching_goal,
             remaining,
             hidden_criteria_for_mentor,
             mentor_history,
-            trimmed
+            learner_msg_for_prompt,
+            has_wb
         );
 
         let resp = provider

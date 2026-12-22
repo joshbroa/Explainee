@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Clock } from 'lucide-react';
 import { MotionConfig } from 'motion/react';
 import { sfx } from './audio/sfx';
 import { stopSpeaking, warmUpNarrationEngine } from './audio/voice';
+import { StreakChestPopup } from './components/gamification/StreakChestPopup';
 import { AppShell } from './components/shell/AppShell';
 import { KeyboardShortcutsModal } from './components/shell/KeyboardShortcutsModal';
 import {
   advanceLessonStep,
   getBootstrapState,
+  getGamificationState,
   startOrResumeLessonSession,
   updateUserPreferences,
 } from './lib/tauri';
@@ -51,6 +53,11 @@ export default function App() {
   const [activeSession, setActiveSession] = useState<LessonSessionView | null>(null);
   const [shopInitialTab, setShopInitialTab] = useState<'all' | 'chests'>('all');
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [streakPopup, setStreakPopup] = useState<{
+    streakCount: number;
+    chestLabel: string;
+  } | null>(null);
+  const prevStreakRef = useRef<number | null>(null);
 
   const refreshBootstrap = useCallback(async () => {
     try {
@@ -70,6 +77,42 @@ export default function App() {
   useEffect(() => {
     void refreshBootstrap();
   }, [refreshBootstrap]);
+
+  // Watch for daily streak increments (+1 day) and pop up a celebratory Daily Chest notice!
+  useEffect(() => {
+    const currentStreak = bootstrap?.profile.streakCount;
+    if (currentStreak === undefined) return;
+    if (prevStreakRef.current === null) {
+      prevStreakRef.current = currentStreak;
+      return;
+    }
+    if (currentStreak > prevStreakRef.current) {
+      prevStreakRef.current = currentStreak;
+      let cancelled = false;
+      void getGamificationState()
+        .then((g) => {
+          if (cancelled) return;
+          const dailyChest = g.pendingChests.find((c) => c.chestSource === 'daily_streak');
+          setStreakPopup({
+            streakCount: currentStreak,
+            chestLabel: dailyChest?.label ?? `Day ${currentStreak} Daily Chest`,
+          });
+          sfx.play('chest_fanfare');
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setStreakPopup({
+              streakCount: currentStreak,
+              chestLabel: `Day ${currentStreak} Daily Chest`,
+            });
+          }
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+    prevStreakRef.current = currentStreak;
+  }, [bootstrap?.profile.streakCount]);
 
   // Eagerly warm Kokoro-82M neural engine in the background shortly after app startup
   // so narration plays instantaneously the moment a learner opens a lesson.
@@ -381,6 +424,18 @@ export default function App() {
       <KeyboardShortcutsModal
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
+      />
+      <StreakChestPopup
+        open={Boolean(streakPopup)}
+        streakCount={streakPopup?.streakCount ?? 1}
+        chestLabel={streakPopup?.chestLabel ?? 'Daily Chest'}
+        onOpenChestVault={() => {
+          setStreakPopup(null);
+          stopSpeaking();
+          setShopInitialTab('chests');
+          setActiveSection('shop');
+        }}
+        onDismiss={() => setStreakPopup(null)}
       />
     </MotionConfig>
   );
