@@ -12,6 +12,7 @@ mod ingestion;
 mod lesson_engine;
 pub mod models;
 mod native_tts;
+mod practice;
 mod voice;
 
 use std::sync::Arc;
@@ -148,6 +149,11 @@ pub fn run() {
             commands::restore_full_vault_backup_path,
             commands::restore_full_vault_backup_bytes,
             commands::get_weak_spots_report,
+            commands::get_practice_pool_summary,
+            commands::start_practice_paper,
+            commands::submit_practice_paper,
+            commands::get_practice_paper_review,
+            commands::cancel_practice_paper,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Explainee desktop application");

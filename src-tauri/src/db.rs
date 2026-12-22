@@ -57,6 +57,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "006_external_mcp_and_tags",
         sql: include_str!("../migrations/006_external_mcp_and_tags.sql"),
     },
+    Migration {
+        version: 7,
+        name: "007_practice_papers",
+        sql: include_str!("../migrations/007_practice_papers.sql"),
+    },
 ];
 
 pub struct Database {

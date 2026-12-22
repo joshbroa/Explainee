@@ -39,6 +39,10 @@ use crate::models::{
     UpdateTopicInput, VaultBackupResult, VaultRestoreResult,
 };
 use crate::native_tts::NativeKokoroManager;
+use crate::practice::{
+    self, PracticePaperReviewView, PracticePaperSessionView, PracticePoolFilter,
+    PracticePoolSummary, StartPracticePaperInput, SubmitPracticePaperInput,
+};
 use crate::voice::{
     synthesize_tts, transcribe_stt, SynthesizeTtsInput, SynthesizeTtsResult, TranscribeSttInput,
     TranscribeSttResult,
@@ -701,4 +705,43 @@ pub fn restore_full_vault_backup_bytes(
 #[tauri::command]
 pub fn get_weak_spots_report(db: State<'_, Arc<Database>>) -> AppResult<WeakSpotsReport> {
     consolidation::get_weak_spots_report(&db)
+}
+
+// --- Milestone 9.1 (v0.9.1): Filtered Practice Mode with Silent 0:00 Snapshot & Blind Dual-Grading ---
+
+#[tauri::command]
+pub fn get_practice_pool_summary(
+    db: State<'_, Arc<Database>>,
+    filter: Option<PracticePoolFilter>,
+) -> AppResult<PracticePoolSummary> {
+    practice::get_practice_pool_summary(&db, filter)
+}
+
+#[tauri::command]
+pub async fn start_practice_paper(
+    db: State<'_, Arc<Database>>,
+    input: StartPracticePaperInput,
+) -> AppResult<PracticePaperSessionView> {
+    practice::start_practice_paper(&db, input).await
+}
+
+#[tauri::command]
+pub async fn submit_practice_paper(
+    db: State<'_, Arc<Database>>,
+    input: SubmitPracticePaperInput,
+) -> AppResult<PracticePaperReviewView> {
+    practice::submit_practice_paper(&db, input).await
+}
+
+#[tauri::command]
+pub fn get_practice_paper_review(
+    db: State<'_, Arc<Database>>,
+    paper_id: String,
+) -> AppResult<PracticePaperReviewView> {
+    practice::get_practice_paper_review(&db, &paper_id)
+}
+
+#[tauri::command]
+pub fn cancel_practice_paper(db: State<'_, Arc<Database>>, paper_id: String) -> AppResult<()> {
+    practice::cancel_practice_paper(&db, &paper_id)
 }

@@ -4,6 +4,7 @@ export type NavSectionId =
   | 'studio'
   | 'lesson'
   | 'consolidation'
+  | 'practice'
   | 'shop'
   | 'profile'
   | 'settings';
@@ -958,6 +959,152 @@ export interface WeakSpotsReport {
   totalMissedCriteria: number;
   totalLapses: number;
   items: WeakSpotItem[];
+}
+
+// ============================================================================
+// PRACTICE MODE (v0.9.1) — FILTERED EXAM PAPER + 0:00 SNAPSHOT + BLIND GRADING
+// ============================================================================
+
+export interface PracticeFilterTopic {
+  id: string;
+  title: string;
+  eligibleCount: number;
+}
+
+export interface PracticeFilterCourse {
+  id: string;
+  title: string;
+  tags: string[];
+  eligibleCount: number;
+  topics: PracticeFilterTopic[];
+}
+
+export interface PracticePaperSummary {
+  paperId: string;
+  title: string;
+  status: string;
+  questionCount: number;
+  targetTotalSeconds: number;
+  totalElapsedSeconds: number;
+  reachedOvertime: boolean;
+  inTimeMarks: number;
+  finalMarks: number;
+  totalMarks: number;
+  createdAt: string;
+  completedAt: string | null;
+}
+
+export interface PracticePoolSummary {
+  totalEligible: number;
+  courses: PracticeFilterCourse[];
+  availableTags: string[];
+  recentPapers: PracticePaperSummary[];
+}
+
+export interface PracticePoolFilter {
+  courseId?: string | null;
+  topicId?: string | null;
+  tag?: string | null;
+}
+
+export interface StartPracticePaperInput {
+  courseId?: string | null;
+  topicId?: string | null;
+  tag?: string | null;
+  questionCount: number;
+}
+
+export interface PracticeQuestionPublic {
+  index: number;
+  conceptId: string;
+  conceptTitle: string;
+  courseTitle: string;
+  topicTitle: string | null;
+  lessonTitle: string;
+  prompt: string;
+  marks: number;
+  sourceLabel: string;
+  estimatedSeconds: number;
+}
+
+export interface PracticePaperSessionView {
+  paperId: string;
+  title: string;
+  status: string;
+  targetTotalSeconds: number;
+  totalMarks: number;
+  questions: PracticeQuestionPublic[];
+}
+
+export interface PracticeAnswerSubmission {
+  questionIndex: number;
+  elapsedSeconds: number;
+  snapshotText: string;
+  snapshotWhiteboardPngBase64: string | null;
+  snapshotWhiteboardStrokesJson: string | null;
+  finalText: string;
+  finalWhiteboardPngBase64: string | null;
+  finalWhiteboardStrokesJson: string | null;
+}
+
+export interface SubmitPracticePaperInput {
+  paperId: string;
+  totalElapsedSeconds: number;
+  reachedOvertime: boolean;
+  answers: PracticeAnswerSubmission[];
+}
+
+export interface BlindGradeOutcome {
+  marksAwarded: number;
+  marksTotal: number;
+  chessRating: string;
+  clearedIndices: number[];
+  rationale: string;
+}
+
+export interface PracticeQuestionReview {
+  index: number;
+  conceptId: string;
+  conceptTitle: string;
+  courseTitle: string;
+  topicTitle: string | null;
+  lessonTitle: string;
+  prompt: string;
+  marks: number;
+  sourceLabel: string;
+  criteria: string[];
+  estimatedSeconds: number;
+  actualSeconds: number;
+  snapshotText: string;
+  snapshotWhiteboardDataUrl: string | null;
+  finalText: string;
+  finalWhiteboardDataUrl: string | null;
+  editedInOvertime: boolean;
+  gradedBlindTwice: boolean;
+  inTimeGrade: BlindGradeOutcome;
+  finalGrade: BlindGradeOutcome;
+}
+
+export interface PracticeReviewSynthesis {
+  headline: string;
+  pacingDiagnosis: string;
+  knowledgeGaps: string[];
+  strengths: string[];
+  nextSteps: string;
+}
+
+export interface PracticePaperReviewView {
+  paperId: string;
+  title: string;
+  completedAt: string;
+  targetTotalSeconds: number;
+  totalElapsedSeconds: number;
+  reachedOvertime: boolean;
+  inTimeMarks: number;
+  finalMarks: number;
+  totalMarks: number;
+  questions: PracticeQuestionReview[];
+  synthesis: PracticeReviewSynthesis;
 }
 
 export const DEFAULT_AVATAR_CONFIG: AvatarConfig = {

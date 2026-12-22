@@ -25,6 +25,7 @@ import { CoursesView } from './views/CoursesView';
 import { HomeView } from './views/HomeView';
 import { LessonRunnerView } from './views/LessonRunnerView';
 import { LessonStudioView } from './views/LessonStudioView';
+import { PracticeView } from './views/PracticeView';
 import { ProfileView } from './views/ProfileView';
 import { SettingsHubView } from './views/SettingsHubView';
 import { ShopView } from './views/ShopView';
@@ -38,6 +39,7 @@ const SECTION_META: Record<
   studio: { crumbParent: 'Courses', crumbCurrent: 'Lesson Studio' },
   lesson: { crumbParent: 'Courses', crumbCurrent: 'Active Lesson' },
   consolidation: { crumbParent: 'Spaced Repetition', crumbCurrent: 'Consolidation Hub' },
+  practice: { crumbParent: 'Exam Practice', crumbCurrent: 'Practice Paper Studio' },
   shop: { crumbParent: 'Rewards', crumbCurrent: 'Gem Shop & Agent Roster' },
   profile: { crumbParent: 'Learner', crumbCurrent: 'Character Creator & Stats' },
   settings: { crumbParent: 'Preferences', crumbCurrent: 'AI Provider Hub' },
@@ -221,8 +223,9 @@ export default function App() {
           '1': 'home',
           '2': 'courses',
           '3': 'consolidation',
-          '4': 'shop',
-          '5': 'profile',
+          '4': 'practice',
+          '5': 'shop',
+          '6': 'profile',
         };
         const dest = map[e.key];
         if (dest) {
@@ -433,6 +436,13 @@ export default function App() {
           settings={bootstrap.settings}
           onRefreshBootstrap={refreshBootstrap}
           onNavigateCourses={() => handleSelectSection('courses')}
+        />
+      )}
+
+      {activeSection === 'practice' && (
+        <PracticeView
+          onNavigateCourses={() => handleSelectSection('courses')}
+          onNavigateConsolidation={() => handleSelectSection('consolidation')}
         />
       )}
 

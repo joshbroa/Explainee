@@ -1,8 +1,9 @@
-Milestone 9 (v0.9.0) — Production MCP Packaging, Ctrl+K Search, Tags, Full Vault Backup, Weak-Spot Log & Studio Scene Preview
+Milestone 9.1 (v0.9.1) — Filtered Practice Mode with Target Countdown, Silent 0:00 Snapshot & Blind Dual-Grading
 
-- Production `explainee-mcp` sidecar packaging: added `scripts/prepare-mcp-sidecar.mjs`, `src-tauri/tauri.bundle.conf.json` (`externalBin`), `npm run tauri:build`, gitignored `src-tauri/binaries/`, expanded `resolve_stdio_binary_path()` for installed Windows/macOS/Linux sidecars, and added a dismissible first-run setup notice when running in Demo AI mode.
-- Global Search (`Ctrl+K`) & Tag Filtering: added `global_search` across courses, topics, lessons, tags, concepts, and Context Vault extracted text; built the Nordic `CommandPaletteModal` with category filters & keyboard navigation; added course/lesson tag editors and filter bars in `CoursesView` and `LessonStudioView`.
-- Full Local Vault Backup & Restore: added transactional WAL-safe `VACUUM INTO` snapshot export (`.zip` with SQLite DB, `context_vault/`, and `whiteboards/`) and atomic validated restore in `archive.rs` + `db.rs`, surfaced in Settings -> Identity & Local Vault.
-- Weak-Spot & Missed-Criteria Study Log: added `get_weak_spots_report` aggregating dropped first-attempt marks, Chess.com ratings, and FSRS lapses across Lesson & Consolidation sessions, surfaced in Consolidation Hub with spoiler-blurred criteria reveal toggles and 1-click "Drill Weak Concepts".
-- Live Scene Preview in Lesson Studio: renders the live `SceneVisualStage` engine right inside the Slide Content editor with beat steppers and interactive parameters.
-- Housekeeping: removed unused `SectionStubView.tsx`.
+- Added Filtered Practice Mode (`PracticeView.tsx` + `src-tauri/src/practice.rs` + Migration `007_practice_papers.sql`):
+  - Filter by Course, Topic, and Tag + choose number of questions `N` while keeping prompts hidden until start.
+  - AI Time-Estimator Agent computes realistic per-question target seconds (clamped 45s–600s) for a paper-wide exam countdown clock (amber/red urgency near 0:00).
+  - Exam paper layout with one written answer textbox + one interactive whiteboard per question (zero chat, zero per-question submit buttons) and one paper-wide `Submit Paper` button, plus silent per-question stopwatches and question flagging.
+  - Silent `0:00` snapshot freezes all textboxes and whiteboard strokes in memory with zero UI interruption and switches the clock cleanly to overtime (`+MM:SS OT`).
+  - Blind Dual-Grading with smart deduplication: blank at 0:00 -> 0 marks; untouched after 0:00 -> graded once; edited in overtime -> two completely blind markers (Grader A sees only 0:00 snapshot with "pens down" partial-credit context; Grader B sees only final answer) + Final Review Coach synthesizing pacing vs. knowledge gaps.
+  - Persists completed practice reviews in SQLite (`practice_papers`) so past reviews can be reopened anytime.
