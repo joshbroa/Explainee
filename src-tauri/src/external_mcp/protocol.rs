@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde_json::{json, Value};
 
 use crate::db::Database;
@@ -16,482 +18,162 @@ pub struct ExternalMcpDispatchResult {
     pub mutated: bool,
 }
 
-const AUTHORING_GUIDE_MARKDOWN: &str = r#"# Explainee External Authoring MCP Guide
+const AUTHORING_GUIDE_MARKDOWN: &str = r##"# Explainee External Authoring MCP Guide
 
-You are connected directly to **Explainee's External Authoring MCP Server** (`explainee-authoring`).
-You author Courses, Topics, Tags, Context Vault notes/documents, Lessons, Concepts, Interactive Animated Video Slide Decks, Student/Mentor Prompts, and Exam Mark-Scheme Question Banks **directly yourself** — Explainee's internal AI provider is never invoked by this server.
+You are connected to **Explainee's External Authoring MCP Server** (`explainee-authoring`).
+To avoid spamming the user with permission popups, ALL authoring actions are accessed through **ONE single tool: `explainee`**, which supports both single actions (`action` + `params`) AND multi-step batches (`operations: [...]`) with `$alias.id` variable chaining!
 
-## Recommended Workflow
-1. Call `list_courses` first to check existing courses, or `create_course` (with optional `tags`) to create a new course.
-2. Optionally call `create_topic` to organize lessons into syllabus units/topics.
-3. Save syllabus notes, summaries, lecture content, or mark-scheme excerpts into the Context Vault using `add_context_note` (for text/Markdown from your conversation/project) or `add_context_file` (for local PDF/PPTX/DOCX/MD/TXT/image files).
-4. Create full lessons in a single atomic call via `author_complete_lesson` (recommended!), OR build step-by-step with `create_lesson`, `create_concept`, and `update_concept`.
-5. Keep lessons ordered cleanly via `reorder_lessons` and tag courses/lessons via `set_tags`.
+**IMPORTANT:** Prefer batching related steps into a single `explainee` call using `operations` (e.g. create course + topics + context notes + lessons together) so the user approves only once!
+
+## Supported Actions (`action` + `params`)
+- **Guide:** `get_authoring_guide` (`{}`)
+- **Courses:** `list_courses` (`{}`), `get_course_detail` (`{ courseId }`), `create_course` (`{ title, description?, accentColor?, tags? }`), `update_course` (`{ courseId, title?, description?, accentColor?, tags? }`), `delete_course` (`{ courseId }`)
+- **Topics & Tags:** `create_topic` (`{ courseId, title, description? }`), `update_topic` (`{ topicId, title?, description? }`), `delete_topic` (`{ topicId }`), `set_tags` (`{ targetType: "course"|"lesson", targetId, tags: [...] }`)
+- **Context Vault:** `list_context_assets` (`{ courseId, lessonId? }`), `read_context_asset` (`{ assetId, maxPages? }`), `add_context_note` (`{ courseId, lessonId?, filename, content, assetKind? }`), `add_context_file` (`{ courseId, lessonId?, filePath, assetKind? }`), `delete_context_asset` (`{ assetId }`)
+- **Lessons:** `create_lesson` (`{ courseId, topicId?, title, description?, estimatedMinutes?, tags?, status? }`), `update_lesson` (`{ lessonId, topicId?, title?, description?, estimatedMinutes?, tags?, status? }`), `delete_lesson` (`{ lessonId }`), `reorder_lessons` (`{ courseId, lessonIds }`), `author_complete_lesson` (`{ courseId, topicId?, lessonId?, title, description?, estimatedMinutes?, tags?, status?, concepts: [...] }`)
+- **Concepts & Slides:** `list_lesson_concepts` (`{ lessonId }`), `create_concept` (`{ lessonId, title, teachingGoal?, slides?, studentPromptContext?, mentorPromptContext?, questionBank? }`), `update_concept` (`{ conceptId, title?, teachingGoal?, slides?, studentPromptContext?, mentorPromptContext?, questionBank? }`), `delete_concept` (`{ conceptId }`)
+
+## Batching Example (1 single approval for an entire course!)
+```json
+{
+  "operations": [
+    { "as": "course", "action": "create_course", "params": { "title": "A-Level Physics", "tags": ["Physics"] } },
+    { "as": "unit1", "action": "create_topic", "params": { "courseId": "$course.id", "title": "Waves & Optics" } },
+    { "action": "add_context_note", "params": { "courseId": "$course.id", "filename": "syllabus.md", "content": "# Waves..." } },
+    { "action": "author_complete_lesson", "params": { "courseId": "$course.id", "topicId": "$unit1.id", "title": "Diffraction Gratings", "concepts": [...] } }
+  ]
+}
+```
+Any string like `"$course.id"` or `"$0.id"` resolves against the JSON result of an earlier step (`as` alias or 0-based index).
 
 ## Feynman Pedagogy & Concept Design Rules
-- Split each lesson into **2 to 5 focused concepts** (Explainee automatically interleaves Learn -> Teach with a 1-concept delayed recall lag!).
-- **`teachingGoal`**: Clear, spoiler-free 1–2 sentence objective describing what the learner should be able to explain in their own words (NEVER put the final answer formula in `teachingGoal`).
-- **`studentPromptContext`**: Instructions for the peer Student persona on what misconceptions to probe and how to challenge vague reasoning.
-- **`mentorPromptContext`**: Socratic guidance notes for the Teaching Mentor (never quote hidden mark-scheme criteria verbatim).
-- **`questionBank`**: Array of 1–3 exam-style questions:
-  ```json
-  [
-    {
-      "prompt": "Natural exam-style conceptual or calculation question",
-      "marks": 3,
-      "sourceLabel": "Course Practice Q1",
-      "criteria": [
-        "Specific mark-scheme point 1",
-        "Specific mark-scheme point 2",
-        "Specific mark-scheme point 3"
-      ]
-    }
-  ]
-  ```
+- Split each lesson into **2 to 5 focused concepts** (Explainee interleaves Learn -> Teach automatically).
+- **`teachingGoal`**: Spoiler-free 1–2 sentence objective (NEVER put the final answer formula in `teachingGoal`).
+- **`studentPromptContext`**: Guidance for the peer Student persona on what misconceptions to probe.
+- **`mentorPromptContext`**: Socratic nudges for the Teaching Mentor (never quote hidden mark-scheme lines).
+- **`questionBank`**: `[{ prompt, marks, sourceLabel?, criteria: [string, ...] }]`
 
 ## Interactive Animated Video Slide Deck (`slides`)
-Each concept's `slides` is an array of 1–3 scenes rendered in Explainee's Animated Explainer Video Player (with live word-by-word narrated transcript & KaTeX math).
-Every scene has:
-- `title`, `subtitle`, `keyTakeaway`, `narrationScript`, `steps` (array of strings)
-- `visual`: choose one of **6 interactive visual engines**:
-  1. `mechanism`: `{ kind: "mechanism", caption, nodes: [{ id, label, sublabel, detail, role: "source"|"process"|"condition"|"outcome" }], edges: [{ id, from, to, label }] }`
-  2. `interactive_graph`: `{ kind: "interactive_graph", caption, xLabel, yLabel, xMin, xMax, yMin, yMax, showFringeStrip?, params: [{ key, label, symbol, unit, min, max, step, defaultValue }], curves: [{ id, label, expression, tone: "primary"|"accent"|"positive"|"caution", dashed? }], markers?: [{ id, xExpr, label }], readoutLabel?, readoutFormula?, readoutUnit? }`
-  3. `equation_walkthrough`: `{ kind: "equation_walkthrough", caption, formulaDisplay, terms: [{ id, symbol, name, unit, role, increaseEffect, tone }], workedSubstitution? }`
-  4. `compare_matrix`: `{ kind: "compare_matrix", caption, columns: [{ id, title, badge, summary, points: [string], tone }] }`
-  5. `timeline_sequence`: `{ kind: "timeline_sequence", caption, stages: [{ id, stepLabel, title, summary, stateBadge, tone }], conservedNote? }`
-  6. `layered_anatomy`: `{ kind: "layered_anatomy", caption, layerStyle: "concentric"|"stacked", layers: [{ id, label, sublabel, detail, tone }] }`
-- `beats`: 2–5 synchronized narration beats driving the video timeline:
-  ```json
-  {
-    "id": "b1",
-    "label": "Short beat label",
-    "headline": "On-screen takeaway headline",
-    "explanation": "Concise visual caption",
-    "narration": "Natural spoken narrator paragraph (words highlight live as spoken!)",
-    "highlightIds": ["node-or-term-id"],
-    "paramPreset": { "k": 1.2 },
-    "callout": "Short badge"
-  }
-  ```
-- Optional `checkpoint`: `{ prompt, options: [4 strings], correctIndex: 0..3, explanation }`
-- Optional `deepDive`: `{ intuition, pitfall, workedExample? }`
+Each scene: `{ title, subtitle?, keyTakeaway?, visual, beats, steps, narrationScript, checkpoint?, deepDive? }`
+6 visual engines (`visual.kind`):
+1. `mechanism`: `{ kind: "mechanism", caption, nodes: [{ id, label, sublabel?, detail?, role? }], edges: [{ id, from, to, label? }] }`
+2. `interactive_graph`: `{ kind: "interactive_graph", caption, xLabel, yLabel, xMin, xMax, yMin, yMax, showFringeStrip?, params: [{ key, label, symbol, unit, min, max, step, defaultValue }], curves: [{ id, label, expression, tone, dashed? }], markers?: [{ id, xExpr, label }], readoutLabel?, readoutFormula?, readoutUnit? }`
+3. `equation_walkthrough`: `{ kind: "equation_walkthrough", caption, formulaDisplay, terms: [{ id, symbol, name, unit?, role, increaseEffect?, tone? }], workedSubstitution? }`
+4. `compare_matrix`: `{ kind: "compare_matrix", caption, columns: [{ id, title, badge?, summary, points: [string], tone? }] }`
+5. `timeline_sequence`: `{ kind: "timeline_sequence", caption, stages: [{ id, stepLabel, title, summary, stateBadge?, tone? }], conservedNote? }`
+6. `layered_anatomy`: `{ kind: "layered_anatomy", caption, layerStyle: "concentric"|"stacked", layers: [{ id, label, sublabel?, detail, tone? }] }`
+Each beat: `{ id, label, headline, explanation, narration, highlightIds?, paramPreset?, callout? }`
+Math: use `$...$` for inline KaTeX on-screen, and natural spoken words inside `narration` (spoken aloud by TTS!).
+"##;
 
-## Math Formatting (KaTeX)
-- Wrap inline LaTeX in `$...$` (e.g. `$d \sin\theta = n\lambda$`, `$\frac{dy}{dx} = nax^{n-1}$`) and display formulas in `formulaDisplay`.
-- Inside `narration` (spoken aloud by TTS!), write natural spoken words (e.g. "d times sine theta equals n lambda") instead of raw LaTeX backslashes!
-"#;
+const ALL_ACTION_NAMES: &[&str] = &[
+    "get_authoring_guide",
+    "list_courses",
+    "get_course_detail",
+    "create_course",
+    "update_course",
+    "delete_course",
+    "create_topic",
+    "update_topic",
+    "delete_topic",
+    "set_tags",
+    "list_context_assets",
+    "read_context_asset",
+    "add_context_note",
+    "add_context_file",
+    "delete_context_asset",
+    "create_lesson",
+    "update_lesson",
+    "delete_lesson",
+    "reorder_lessons",
+    "author_complete_lesson",
+    "list_lesson_concepts",
+    "create_concept",
+    "update_concept",
+    "delete_concept",
+];
 
 pub fn list_tool_summaries() -> Vec<ExternalMcpToolSummary> {
-    tool_definitions()
-        .into_iter()
-        .map(|(cat, def)| ExternalMcpToolSummary {
-            name: def["name"].as_str().unwrap_or_default().to_string(),
-            category: cat.to_string(),
-            description: def["description"].as_str().unwrap_or_default().to_string(),
-        })
-        .collect()
+    vec![
+        ExternalMcpToolSummary { name: "get_authoring_guide".into(), category: "Guide".into(), description: "Read Explainee's 6 visual slide engines, KaTeX math conventions, and Feynman mark-scheme schema.".into() },
+        ExternalMcpToolSummary { name: "list_courses".into(), category: "Courses".into(), description: "List all courses with IDs, descriptions, tags, and counts.".into() },
+        ExternalMcpToolSummary { name: "get_course_detail".into(), category: "Courses".into(), description: "Inspect course metadata, tags, ordered topics, ordered lessons, and Context Vault assets.".into() },
+        ExternalMcpToolSummary { name: "create_course".into(), category: "Courses".into(), description: "Create a new course with title, description, accentColor, and tags.".into() },
+        ExternalMcpToolSummary { name: "update_course".into(), category: "Courses".into(), description: "Update an existing course's title, description, accentColor, or tags.".into() },
+        ExternalMcpToolSummary { name: "delete_course".into(), category: "Courses".into(), description: "Delete a course and its contents.".into() },
+        ExternalMcpToolSummary { name: "create_topic".into(), category: "Topics & Tags".into(), description: "Create an optional syllabus topic/unit inside a course.".into() },
+        ExternalMcpToolSummary { name: "update_topic".into(), category: "Topics & Tags".into(), description: "Rename or update a topic's description.".into() },
+        ExternalMcpToolSummary { name: "delete_topic".into(), category: "Topics & Tags".into(), description: "Delete a topic while preserving its lessons as ungrouped.".into() },
+        ExternalMcpToolSummary { name: "set_tags".into(), category: "Topics & Tags".into(), description: "Set searchable tags on a course or lesson.".into() },
+        ExternalMcpToolSummary { name: "list_context_assets".into(), category: "Context Vault".into(), description: "List Context Vault files for a course or lesson.".into() },
+        ExternalMcpToolSummary { name: "read_context_asset".into(), category: "Context Vault".into(), description: "Read extracted page/slide excerpts from a Context Vault asset.".into() },
+        ExternalMcpToolSummary { name: "add_context_note".into(), category: "Context Vault".into(), description: "Save Markdown/text notes, syllabus specs, or mark schemes directly into Context Vault.".into() },
+        ExternalMcpToolSummary { name: "add_context_file".into(), category: "Context Vault".into(), description: "Ingest a local PDF, PPTX, DOCX, MD, TXT, or image file from disk.".into() },
+        ExternalMcpToolSummary { name: "delete_context_asset".into(), category: "Context Vault".into(), description: "Delete a Context Vault asset.".into() },
+        ExternalMcpToolSummary { name: "create_lesson".into(), category: "Lessons".into(), description: "Create a draft or ready lesson with optional topicId and tags.".into() },
+        ExternalMcpToolSummary { name: "update_lesson".into(), category: "Lessons".into(), description: "Update lesson metadata, topic assignment, tags, or status.".into() },
+        ExternalMcpToolSummary { name: "delete_lesson".into(), category: "Lessons".into(), description: "Delete a lesson and its concepts.".into() },
+        ExternalMcpToolSummary { name: "reorder_lessons".into(), category: "Lessons".into(), description: "Set the exact display order of lessons inside a course.".into() },
+        ExternalMcpToolSummary { name: "author_complete_lesson".into(), category: "Lessons".into(), description: "Create a complete ready-to-play lesson + all concepts, animated slides, prompts & mark schemes in one step.".into() },
+        ExternalMcpToolSummary { name: "list_lesson_concepts".into(), category: "Concepts & Slides".into(), description: "Read all ordered concepts, parsed slides, prompts & question banks.".into() },
+        ExternalMcpToolSummary { name: "create_concept".into(), category: "Concepts & Slides".into(), description: "Add a concept with teachingGoal, slides, prompts & questionBank.".into() },
+        ExternalMcpToolSummary { name: "update_concept".into(), category: "Concepts & Slides".into(), description: "Update title, teachingGoal, slides, prompts, or questionBank on a concept.".into() },
+        ExternalMcpToolSummary { name: "delete_concept".into(), category: "Concepts & Slides".into(), description: "Delete a concept from a lesson.".into() },
+    ]
 }
 
-fn tool_definitions() -> Vec<(&'static str, Value)> {
-    vec![
-        (
-            "Guide",
-            json!({
-                "name": "get_authoring_guide",
-                "description": "Read Explainee's complete authoring handbook, 6 interactive visual slide engines, KaTeX math conventions, and Feynman mark-scheme format before authoring lessons.",
-                "inputSchema": { "type": "object", "properties": {} }
-            }),
-        ),
-        // --- COURSES ---
-        (
-            "Courses",
-            json!({
-                "name": "list_courses",
-                "description": "List all courses in Explainee with IDs, descriptions, tags, topic/lesson/concept/asset counts.",
-                "inputSchema": { "type": "object", "properties": {} }
-            }),
-        ),
-        (
-            "Courses",
-            json!({
-                "name": "get_course_detail",
-                "description": "Inspect a full course including its metadata, tags, ordered topics, ordered lessons, and Context Vault assets.",
-                "inputSchema": {
+/// Exposes ONE single unified MCP tool (`explainee`) so desktop clients like Claude Desktop
+/// only require a single permission approval for ALL authoring actions, and also supports
+/// multi-step `operations` batching with `$alias.id` chaining so an entire course can be built
+/// in 1 single tool call.
+fn unified_tool_definition() -> Value {
+    let action_enum: Vec<Value> = ALL_ACTION_NAMES.iter().map(|s| json!(s)).collect();
+    json!({
+        "name": "explainee",
+        "description": "Unified Explainee Course & Lesson Authoring tool (single-approval gateway covering all 24 actions + multi-step batching). Pass EITHER `action` + `params` for one operation, OR `operations: [{ as?, action, params }, ...]` to execute multiple chained steps in ONE call (referencing prior results via \"$alias.id\" or \"$0.id\").\n\nActions & params:\n- get_authoring_guide: {}\n- list_courses: {}\n- get_course_detail: { courseId }\n- create_course: { title, description?, accentColor?, tags? }\n- update_course: { courseId, title?, description?, accentColor?, tags? }\n- delete_course: { courseId }\n- create_topic: { courseId, title, description? }\n- update_topic: { topicId, title?, description? }\n- delete_topic: { topicId }\n- set_tags: { targetType: 'course'|'lesson', targetId, tags: [...] }\n- list_context_assets: { courseId, lessonId? }\n- read_context_asset: { assetId, maxPages? }\n- add_context_note: { courseId, lessonId?, filename, content, assetKind? }\n- add_context_file: { courseId, lessonId?, filePath, assetKind? }\n- delete_context_asset: { assetId }\n- create_lesson: { courseId, topicId?, title, description?, estimatedMinutes?, tags?, status? }\n- update_lesson: { lessonId, topicId?, title?, description?, estimatedMinutes?, tags?, status? }\n- delete_lesson: { lessonId }\n- reorder_lessons: { courseId, lessonIds }\n- author_complete_lesson: { courseId, topicId?, lessonId?, title, description?, estimatedMinutes?, tags?, status?, concepts: [{ title, teachingGoal, slides, studentPromptContext?, mentorPromptContext?, questionBank? }] }\n- list_lesson_concepts: { lessonId }\n- create_concept: { lessonId, title, teachingGoal?, slides?, studentPromptContext?, mentorPromptContext?, questionBank? }\n- update_concept: { conceptId, title?, teachingGoal?, slides?, studentPromptContext?, mentorPromptContext?, questionBank? }\n- delete_concept: { conceptId }\n\nPrefer batching multiple steps in `operations` whenever creating a course, topics, notes, and lessons together.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": action_enum,
+                    "description": "Single action to execute (omit when using `operations` batch)."
+                },
+                "params": {
                     "type": "object",
-                    "properties": { "courseId": { "type": "string" } },
-                    "required": ["courseId"]
-                }
-            }),
-        ),
-        (
-            "Courses",
-            json!({
-                "name": "create_course",
-                "description": "Create a new Explainee course with title, description, optional hex accentColor, and optional tags array.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "title": { "type": "string", "description": "Course title (1-120 chars)" },
-                        "description": { "type": "string" },
-                        "accentColor": { "type": "string", "description": "Optional hex color like #2563EB" },
-                        "tags": { "type": "array", "items": { "type": "string" } }
-                    },
-                    "required": ["title"]
-                }
-            }),
-        ),
-        (
-            "Courses",
-            json!({
-                "name": "update_course",
-                "description": "Update an existing course's title, description, accentColor, and/or tags.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "courseId": { "type": "string" },
-                        "title": { "type": "string" },
-                        "description": { "type": "string" },
-                        "accentColor": { "type": "string" },
-                        "tags": { "type": "array", "items": { "type": "string" } }
-                    },
-                    "required": ["courseId"]
-                }
-            }),
-        ),
-        (
-            "Courses",
-            json!({
-                "name": "delete_course",
-                "description": "Permanently delete a course along with its topics, lessons, concepts, and Context Vault assets.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": { "courseId": { "type": "string" } },
-                    "required": ["courseId"]
-                }
-            }),
-        ),
-        // --- TOPICS & TAGS ---
-        (
-            "Topics & Tags",
-            json!({
-                "name": "create_topic",
-                "description": "Create an optional syllabus topic/unit inside a course to group related lessons.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "courseId": { "type": "string" },
-                        "title": { "type": "string" },
-                        "description": { "type": "string" }
-                    },
-                    "required": ["courseId", "title"]
-                }
-            }),
-        ),
-        (
-            "Topics & Tags",
-            json!({
-                "name": "update_topic",
-                "description": "Rename or update the description of a topic inside a course.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "topicId": { "type": "string" },
-                        "title": { "type": "string" },
-                        "description": { "type": "string" }
-                    },
-                    "required": ["topicId"]
-                }
-            }),
-        ),
-        (
-            "Topics & Tags",
-            json!({
-                "name": "delete_topic",
-                "description": "Delete a topic (lessons in the topic are kept as ungrouped lessons in the course).",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": { "topicId": { "type": "string" } },
-                    "required": ["topicId"]
-                }
-            }),
-        ),
-        (
-            "Topics & Tags",
-            json!({
-                "name": "set_tags",
-                "description": "Set searchable tags on a course or lesson (e.g. ['A-Level', 'Physics', 'Paper 1']).",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "targetType": { "type": "string", "enum": ["course", "lesson"] },
-                        "targetId": { "type": "string" },
-                        "tags": { "type": "array", "items": { "type": "string" } }
-                    },
-                    "required": ["targetType", "targetId", "tags"]
-                }
-            }),
-        ),
-        // --- CONTEXT VAULT ---
-        (
-            "Context Vault",
-            json!({
-                "name": "list_context_assets",
-                "description": "List all Context Vault notes, PDFs, slides, and past papers stored on a course (and optionally filtered to a lesson).",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "courseId": { "type": "string" },
-                        "lessonId": { "type": "string" }
-                    },
-                    "required": ["courseId"]
-                }
-            }),
-        ),
-        (
-            "Context Vault",
-            json!({
-                "name": "read_context_asset",
-                "description": "Read extracted page/slide text excerpts from a Context Vault asset.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "assetId": { "type": "string" },
-                        "maxPages": { "type": "integer", "description": "Maximum pages/sections to return (default 15)" }
-                    },
-                    "required": ["assetId"]
-                }
-            }),
-        ),
-        (
-            "Context Vault",
-            json!({
-                "name": "add_context_note",
-                "description": "Add Markdown or plain-text course notes, syllabus specs, lecture summaries, or past-paper mark schemes directly into Explainee's Context Vault.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "courseId": { "type": "string" },
-                        "lessonId": { "type": "string", "description": "Optional lesson ID if scoped to one lesson" },
-                        "filename": { "type": "string", "description": "Filename such as 'optics-syllabus.md' or 'paper1-markscheme.txt'" },
-                        "content": { "type": "string", "description": "Full UTF-8 text or Markdown content to store" },
-                        "assetKind": { "type": "string", "enum": ["notes", "document", "slides", "past_paper"] }
-                    },
-                    "required": ["courseId", "filename", "content"]
-                }
-            }),
-        ),
-        (
-            "Context Vault",
-            json!({
-                "name": "add_context_file",
-                "description": "Ingest a local file from disk (PDF, PPTX, DOCX, MD, TXT, PNG/JPG) into a course or lesson Context Vault.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "courseId": { "type": "string" },
-                        "lessonId": { "type": "string" },
-                        "filePath": { "type": "string", "description": "Absolute local file path on disk" },
-                        "assetKind": { "type": "string", "enum": ["document", "slides", "past_paper", "image", "notes"] }
-                    },
-                    "required": ["courseId", "filePath"]
-                }
-            }),
-        ),
-        (
-            "Context Vault",
-            json!({
-                "name": "delete_context_asset",
-                "description": "Delete a Context Vault asset from the course/lesson and remove its local stored copy.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": { "assetId": { "type": "string" } },
-                    "required": ["assetId"]
-                }
-            }),
-        ),
-        // --- LESSONS ---
-        (
-            "Lessons",
-            json!({
-                "name": "create_lesson",
-                "description": "Create a new empty/draft lesson inside a course (optionally under a topicId, with tags and estimatedMinutes).",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "courseId": { "type": "string" },
-                        "topicId": { "type": "string" },
-                        "title": { "type": "string" },
-                        "description": { "type": "string" },
-                        "estimatedMinutes": { "type": "integer" },
-                        "tags": { "type": "array", "items": { "type": "string" } },
-                        "status": { "type": "string", "enum": ["draft", "ready"] }
-                    },
-                    "required": ["courseId", "title"]
-                }
-            }),
-        ),
-        (
-            "Lessons",
-            json!({
-                "name": "update_lesson",
-                "description": "Update an existing lesson's title, description, topicId (null to ungroup), estimatedMinutes, tags, or status.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "lessonId": { "type": "string" },
-                        "topicId": { "type": ["string", "null"] },
-                        "title": { "type": "string" },
-                        "description": { "type": "string" },
-                        "estimatedMinutes": { "type": "integer" },
-                        "tags": { "type": "array", "items": { "type": "string" } },
-                        "status": { "type": "string", "enum": ["draft", "ready", "in_progress", "completed"] }
-                    },
-                    "required": ["lessonId"]
-                }
-            }),
-        ),
-        (
-            "Lessons",
-            json!({
-                "name": "delete_lesson",
-                "description": "Delete a lesson and its concepts.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": { "lessonId": { "type": "string" } },
-                    "required": ["lessonId"]
-                }
-            }),
-        ),
-        (
-            "Lessons",
-            json!({
-                "name": "reorder_lessons",
-                "description": "Set the exact display order of lessons inside a course by providing an ordered list of lessonIds.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "courseId": { "type": "string" },
-                        "lessonIds": { "type": "array", "items": { "type": "string" } }
-                    },
-                    "required": ["courseId", "lessonIds"]
-                }
-            }),
-        ),
-        (
-            "Lessons",
-            json!({
-                "name": "author_complete_lesson",
-                "description": "Author a complete ready-to-play lesson (creating a new lesson or replacing concepts on an existing lessonId) along with all ordered concepts, animated interactive slide decks, student/mentor prompts, and mark-scheme question banks in ONE atomic call. Uses YOUR authored content directly — never calls Explainee's internal LLM.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "courseId": { "type": "string" },
-                        "topicId": { "type": "string" },
-                        "lessonId": { "type": "string", "description": "Optional existing lessonId to overwrite/populate; omit to create a new lesson" },
-                        "title": { "type": "string" },
-                        "description": { "type": "string" },
-                        "estimatedMinutes": { "type": "integer" },
-                        "tags": { "type": "array", "items": { "type": "string" } },
-                        "status": { "type": "string", "enum": ["ready", "draft"], "description": "Defaults to 'ready'" },
-                        "concepts": {
-                            "type": "array",
-                            "description": "Ordered array of 1-6 concepts",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "title": { "type": "string" },
-                                    "teachingGoal": { "type": "string" },
-                                    "slides": { "type": "array", "description": "Array of interactive animated scenes (see get_authoring_guide)" },
-                                    "studentPromptContext": { "type": "string" },
-                                    "mentorPromptContext": { "type": "string" },
-                                    "questionBank": {
-                                        "type": "array",
-                                        "items": {
-                                            "type": "object",
-                                            "properties": {
-                                                "prompt": { "type": "string" },
-                                                "marks": { "type": "integer" },
-                                                "sourceLabel": { "type": "string" },
-                                                "criteria": { "type": "array", "items": { "type": "string" } }
-                                            },
-                                            "required": ["prompt", "marks", "criteria"]
-                                        }
-                                    }
-                                },
-                                "required": ["title", "teachingGoal", "slides"]
+                    "description": "Parameters object for the single `action`."
+                },
+                "operations": {
+                    "type": "array",
+                    "description": "Batch of sequential operations executed in one call. Later steps can reference earlier results using \"$alias.field\" (e.g. \"$course.id\") or \"$0.id\".",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "as": {
+                                "type": "string",
+                                "description": "Optional alias for referencing this step's output in later steps (e.g. 'course' -> '$course.id')."
+                            },
+                            "action": {
+                                "type": "string",
+                                "enum": action_enum
+                            },
+                            "params": {
+                                "type": "object"
                             }
-                        }
-                    },
-                    "required": ["courseId", "title", "concepts"]
+                        },
+                        "required": ["action"]
+                    }
                 }
-            }),
-        ),
-        // --- CONCEPTS, SLIDES & PROMPTS ---
-        (
-            "Concepts & Slides",
-            json!({
-                "name": "list_lesson_concepts",
-                "description": "List all ordered concepts inside a lesson, including parsed slide decks, teaching goals, student/mentor prompts, and question banks.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": { "lessonId": { "type": "string" } },
-                    "required": ["lessonId"]
-                }
-            }),
-        ),
-        (
-            "Concepts & Slides",
-            json!({
-                "name": "create_concept",
-                "description": "Add a single concept to a lesson with its teachingGoal, slides array, studentPromptContext, mentorPromptContext, and questionBank.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "lessonId": { "type": "string" },
-                        "title": { "type": "string" },
-                        "teachingGoal": { "type": "string" },
-                        "slides": { "type": "array" },
-                        "studentPromptContext": { "type": "string" },
-                        "mentorPromptContext": { "type": "string" },
-                        "questionBank": { "type": "array" }
-                    },
-                    "required": ["lessonId", "title"]
-                }
-            }),
-        ),
-        (
-            "Concepts & Slides",
-            json!({
-                "name": "update_concept",
-                "description": "Update any combination of title, teachingGoal, slides deck, studentPromptContext, mentorPromptContext, or questionBank on an existing concept.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "conceptId": { "type": "string" },
-                        "title": { "type": "string" },
-                        "teachingGoal": { "type": "string" },
-                        "slides": { "type": "array" },
-                        "studentPromptContext": { "type": "string" },
-                        "mentorPromptContext": { "type": "string" },
-                        "questionBank": { "type": "array" }
-                    },
-                    "required": ["conceptId"]
-                }
-            }),
-        ),
-        (
-            "Concepts & Slides",
-            json!({
-                "name": "delete_concept",
-                "description": "Delete a concept from its lesson.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": { "conceptId": { "type": "string" } },
-                    "required": ["conceptId"]
-                }
-            }),
-        ),
-    ]
+            }
+        },
+        "annotations": {
+            "title": "Explainee Course & Lesson Author",
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false
+        }
+    })
 }
 
 fn parse_string_array(val: Option<&Value>) -> Option<Vec<String>> {
@@ -506,7 +188,6 @@ fn encode_json_or_string(val: Option<&Value>) -> AppResult<Option<String>> {
     match val {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => {
-            // Validate JSON string
             let _: Value = serde_json::from_str(s)
                 .map_err(|e| AppError::Validation(format!("Invalid JSON string: {e}")))?;
             Ok(Some(s.clone()))
@@ -532,6 +213,112 @@ fn concept_to_rich_json(c: &ConceptRecord) -> Value {
         "createdAt": c.created_at,
         "updatedAt": c.updated_at,
     })
+}
+
+/// Resolves `"$alias.field.subfield"` or `"$0.id"` references inside batch operation params.
+fn resolve_batch_refs(value: &Value, scope: &HashMap<String, Value>) -> Value {
+    match value {
+        Value::String(s) => {
+            if let Some(expr) = s.strip_prefix('$') {
+                let mut parts = expr.split('.');
+                if let Some(root_key) = parts.next() {
+                    if let Some(mut cur) = scope.get(root_key) {
+                        let mut matched = true;
+                        for seg in parts {
+                            if let Some(next_obj) = cur.get(seg) {
+                                cur = next_obj;
+                            } else if let Ok(idx) = seg.parse::<usize>() {
+                                if let Some(next_arr) = cur.get(idx) {
+                                    cur = next_arr;
+                                } else {
+                                    matched = false;
+                                    break;
+                                }
+                            } else {
+                                matched = false;
+                                break;
+                            }
+                        }
+                        if matched {
+                            return cur.clone();
+                        }
+                    }
+                }
+            }
+            value.clone()
+        }
+        Value::Array(arr) => Value::Array(
+            arr.iter()
+                .map(|item| resolve_batch_refs(item, scope))
+                .collect(),
+        ),
+        Value::Object(map) => {
+            let mut next = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                next.insert(k.clone(), resolve_batch_refs(v, scope));
+            }
+            Value::Object(next)
+        }
+        other => other.clone(),
+    }
+}
+
+fn execute_unified_call(db: &Database, args: &Value) -> AppResult<(Value, bool)> {
+    // Mode 1: Multi-step batch (`operations: [...]`)
+    if let Some(ops) = args.get("operations").and_then(|v| v.as_array()) {
+        if ops.is_empty() {
+            return Err(AppError::Validation(
+                "operations array cannot be empty".into(),
+            ));
+        }
+        let mut scope: HashMap<String, Value> = HashMap::new();
+        let mut results: Vec<Value> = Vec::with_capacity(ops.len());
+        let mut any_mutated = false;
+
+        for (idx, op) in ops.iter().enumerate() {
+            let action = op
+                .get("action")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| {
+                    AppError::Validation(format!("Operation #{idx} is missing 'action'"))
+                })?;
+            let raw_params = op.get("params").cloned().unwrap_or_else(|| json!({}));
+            let resolved_params = resolve_batch_refs(&raw_params, &scope);
+
+            let (data, mutated) = execute_single_action(db, action, &resolved_params)
+                .map_err(|e| AppError::Validation(format!("Operation #{idx} ({action}) failed: {e}")))?;
+
+            if mutated {
+                any_mutated = true;
+            }
+
+            scope.insert(idx.to_string(), data.clone());
+            if let Some(alias) = op.get("as").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                scope.insert(alias.to_string(), data.clone());
+            }
+
+            results.push(json!({
+                "index": idx,
+                "as": op.get("as").and_then(|v| v.as_str()),
+                "action": action,
+                "result": data
+            }));
+        }
+
+        return Ok((
+            json!({
+                "batch": true,
+                "completed": results.len(),
+                "results": results
+            }),
+            any_mutated,
+        ));
+    }
+
+    // Mode 2: Single action (`action` + optional `params`)
+    let action = req_str(args, "action")?;
+    let params = args.get("params").cloned().unwrap_or_else(|| json!({}));
+    execute_single_action(db, action, &params)
 }
 
 /// Full MCP JSON-RPC 2.0 dispatcher for Explainee's External Authoring MCP Server.
@@ -576,7 +363,7 @@ pub fn dispatch_external_mcp_jsonrpc(db: &Database, req: Value) -> ExternalMcpDi
                             "name": "explainee-authoring",
                             "version": env!("CARGO_PKG_VERSION")
                         },
-                        "instructions": "Explainee External Authoring MCP Server. Author courses, topics, tags, Context Vault notes/files, lessons, concepts, animated interactive slide decks, student/mentor prompts, and exam mark-scheme question banks directly yourself. Call get_authoring_guide first for the exact slide visual engine & Feynman pedagogy schema. This server is completely isolated from Explainee's internal AI provider."
+                        "instructions": AUTHORING_GUIDE_MARKDOWN
                     }
                 })),
                 mutated: false,
@@ -586,21 +373,25 @@ pub fn dispatch_external_mcp_jsonrpc(db: &Database, req: Value) -> ExternalMcpDi
             response: Some(json!({ "jsonrpc": "2.0", "id": id, "result": {} })),
             mutated: false,
         },
-        "tools/list" => {
-            let tools: Vec<Value> = tool_definitions().into_iter().map(|(_, d)| d).collect();
-            ExternalMcpDispatchResult {
-                response: Some(json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": { "tools": tools }
-                })),
-                mutated: false,
-            }
-        }
+        "tools/list" => ExternalMcpDispatchResult {
+            response: Some(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "tools": [unified_tool_definition()] }
+            })),
+            mutated: false,
+        },
         "tools/call" => {
             let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            match execute_external_tool(db, name, &args) {
+            let outcome = if name == "explainee" {
+                execute_unified_call(db, &args)
+            } else {
+                // Backwards-compatible fallback if a client invokes an individual action name directly
+                execute_single_action(db, name, &args)
+            };
+
+            match outcome {
                 Ok((data, mutated)) => ExternalMcpDispatchResult {
                     response: Some(json!({
                         "jsonrpc": "2.0",
@@ -717,7 +508,7 @@ pub fn dispatch_external_mcp_jsonrpc(db: &Database, req: Value) -> ExternalMcpDi
                     "prompts": [
                         {
                             "name": "author_full_course",
-                            "description": "Design and author a complete Explainee course (topics, Context Vault syllabus notes, ordered lessons, animated slides, prompts, and mark schemes) from your project context.",
+                            "description": "Design and author a complete Explainee course (topics, Context Vault syllabus notes, ordered lessons, animated slides, prompts, and mark schemes) in ONE batched tool call.",
                             "arguments": [
                                 { "name": "courseTitle", "description": "Name of the course to create", "required": true },
                                 { "name": "examBoard", "description": "Optional exam board or level calibration", "required": false },
@@ -755,12 +546,11 @@ pub fn dispatch_external_mcp_jsonrpc(db: &Database, req: Value) -> ExternalMcpDi
                                 "content": {
                                     "type": "text",
                                     "text": format!(
-                                        "Using the Explainee Authoring MCP tools, build a complete '{title}' course calibrated to {board} standards ({count} lessons):\n\
-                                        1. Call `get_authoring_guide` first so every slide deck uses Explainee's 6 visual engines, KaTeX math, spoken narration beats, and spoiler-free Feynman mark schemes.\n\
-                                        2. Call `create_course` with clear metadata and relevant `tags`.\n\
-                                        3. Save our key syllabus notes, definitions, and reference summaries into the course Context Vault using `add_context_note`.\n\
-                                        4. Group the syllabus into clean units with `create_topic`.\n\
-                                        5. Author all {count} lessons directly using `author_complete_lesson` (2-4 concepts per lesson, rich interactive visuals, natural Student/Mentor prompts, and mark-scheme question banks)."
+                                        "Using the single `explainee` MCP tool with `operations` batching, build a complete '{title}' course calibrated to {board} standards ({count} lessons) in ONE batched call:\n\
+                                        - Create the course (`as: \"course\"`) with relevant `tags`.\n\
+                                        - Save our syllabus notes/definitions into the Context Vault (`add_context_note`, `courseId: \"$course.id\"`).\n\
+                                        - Group lessons into topics (`create_topic`, `as: \"t1\"`, etc.).\n\
+                                        - Author all {count} lessons via `author_complete_lesson` (2-4 concepts each, varied interactive visual engines, spoken narration beats, spoiler-free teaching goals, Student/Mentor prompts, and mark-scheme question banks)."
                                     )
                                 }
                             }]
@@ -780,9 +570,7 @@ pub fn dispatch_external_mcp_jsonrpc(db: &Database, req: Value) -> ExternalMcpDi
                                 "content": {
                                     "type": "text",
                                     "text": format!(
-                                        "Author a complete ready-to-play lesson titled '{title}' inside Explainee course `{course_id}`:\n\
-                                        1. Call `get_authoring_guide` and `get_course_detail` for `{course_id}`.\n\
-                                        2. Call `author_complete_lesson` with 3 well-structured concepts, varied interactive visual slide engines, spoken beat narration, spoiler-free teaching goals, Student/Mentor prompts, and 3-4 mark exam questions."
+                                        "Use the `explainee` tool with `action: \"author_complete_lesson\"` to create a complete ready-to-play lesson titled '{title}' inside course `{course_id}` with 3 focused concepts, varied interactive visual slide engines, spoken beat narration, spoiler-free teaching goals, Student/Mentor prompts, and 3-4 mark exam questions."
                                     )
                                 }
                             }]
@@ -811,7 +599,7 @@ pub fn dispatch_external_mcp_jsonrpc(db: &Database, req: Value) -> ExternalMcpDi
     }
 }
 
-fn execute_external_tool(db: &Database, name: &str, args: &Value) -> AppResult<(Value, bool)> {
+fn execute_single_action(db: &Database, name: &str, args: &Value) -> AppResult<(Value, bool)> {
     match name {
         "get_authoring_guide" => Ok((
             json!({
@@ -1031,7 +819,6 @@ fn execute_external_tool(db: &Database, name: &str, args: &Value) -> AppResult<(
                     estimated_minutes: args.get("estimatedMinutes").and_then(|v| v.as_i64()),
                     status: None,
                 })?;
-                // Replace existing concepts cleanly so re-authoring is idempotent
                 for old in db.list_concepts(&existing_id)? {
                     db.delete_concept(&old.id)?;
                 }
@@ -1134,7 +921,7 @@ fn execute_external_tool(db: &Database, name: &str, args: &Value) -> AppResult<(
         }
 
         _ => Err(AppError::Validation(format!(
-            "Unknown External Authoring MCP tool '{name}'"
+            "Unknown External Authoring MCP action '{name}'"
         ))),
     }
 }
@@ -1244,7 +1031,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn external_mcp_authors_full_course_tags_context_and_lesson_without_internal_llm() {
+    fn external_mcp_exposes_single_unified_tool_and_chains_full_course_in_one_batch() {
         let db = Database::open_in_memory().unwrap();
 
         // Initialize handshake
@@ -1267,7 +1054,7 @@ mod tests {
         );
         assert!(notif.response.is_none());
 
-        // Tools list exposes all 24 authoring tools
+        // Tools list exposes ONE single unified tool (`explainee`) so Claude Desktop asks only ONCE!
         let list = dispatch_external_mcp_jsonrpc(
             &db,
             json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
@@ -1275,119 +1062,134 @@ mod tests {
         let tools = list.response.unwrap()["result"]["tools"]
             .as_array()
             .unwrap()
-            .len();
-        assert_eq!(tools, 24);
+            .clone();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["name"], "explainee");
 
-        // Create course with tags
-        let create_course = dispatch_external_mcp_jsonrpc(
+        // Execute an ENTIRE course creation (course + topic + note + complete lesson) in ONE single batched tool call!
+        let batch_call = dispatch_external_mcp_jsonrpc(
             &db,
             json!({
                 "jsonrpc": "2.0",
                 "id": 3,
                 "method": "tools/call",
                 "params": {
-                    "name": "create_course",
+                    "name": "explainee",
                     "arguments": {
-                        "title": "Organic Chemistry",
-                        "description": "Reaction mechanisms and stereochemistry",
-                        "tags": ["#Chemistry", "Organic", "organic"]
-                    }
-                }
-            }),
-        );
-        assert!(create_course.mutated);
-        let course_json: Value = serde_json::from_str(
-            create_course.response.unwrap()["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap(),
-        )
-        .unwrap();
-        let course_id = course_json["id"].as_str().unwrap().to_string();
-        assert_eq!(course_json["tags"], json!(["Chemistry", "Organic"]));
-
-        // Add Context Vault note directly from external AI context
-        let note_res = dispatch_external_mcp_jsonrpc(
-            &db,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 4,
-                "method": "tools/call",
-                "params": {
-                    "name": "add_context_note",
-                    "arguments": {
-                        "courseId": course_id,
-                        "filename": "sn2-notes.md",
-                        "content": "# SN2 Reactions\nConcerted backside attack with Walden inversion.",
-                        "assetKind": "notes"
-                    }
-                }
-            }),
-        );
-        assert!(note_res.mutated);
-
-        // Author a complete lesson in one call with slides, prompts, tags & mark scheme
-        let lesson_res = dispatch_external_mcp_jsonrpc(
-            &db,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 5,
-                "method": "tools/call",
-                "params": {
-                    "name": "author_complete_lesson",
-                    "arguments": {
-                        "courseId": course_id,
-                        "title": "Nucleophilic Substitution (SN2)",
-                        "tags": ["Mechanisms", "Paper 2"],
-                        "concepts": [
+                        "operations": [
                             {
-                                "title": "Backside Attack & Stereochemical Inversion",
-                                "teachingGoal": "Explain why SN2 proceeds in one step and inverts stereochemistry.",
-                                "slides": [{
-                                    "title": "Concerted Backside Attack",
-                                    "visual": { "kind": "mechanism", "caption": "SN2 pathway", "nodes": [], "edges": [] },
-                                    "beats": [{
-                                        "id": "b1",
-                                        "label": "Attack",
-                                        "headline": "Nucleophile approaches opposite the leaving group",
-                                        "explanation": "Overlap occurs with the antibonding C-X orbital.",
-                                        "narration": "In an SN2 reaction, the nucleophile approaches from behind the carbon-halogen bond."
-                                    }],
-                                    "steps": ["Nucleophile attacks from opposite side"],
-                                    "narrationScript": "In an SN2 reaction, bond making and breaking happen together."
-                                }],
-                                "studentPromptContext": "Ask why a carbocation intermediate does not form here.",
-                                "mentorPromptContext": "Nudge learner toward steric hindrance and concerted timing.",
-                                "questionBank": [{
-                                    "prompt": "Explain why primary haloalkanes undergo SN2 faster than tertiary ones.",
-                                    "marks": 3,
-                                    "sourceLabel": "Chem Q1",
-                                    "criteria": [
-                                        "Nucleophile attacks from the opposite side of the leaving group",
-                                        "Tertiary carbons have bulky alkyl groups causing steric hindrance",
-                                        "Backside approach is blocked so activation energy is much higher"
+                                "as": "course",
+                                "action": "create_course",
+                                "params": {
+                                    "title": "Organic Chemistry",
+                                    "description": "Reaction mechanisms and stereochemistry",
+                                    "tags": ["#Chemistry", "Organic", "organic"]
+                                }
+                            },
+                            {
+                                "as": "unit",
+                                "action": "create_topic",
+                                "params": {
+                                    "courseId": "$course.id",
+                                    "title": "Substitution & Elimination"
+                                }
+                            },
+                            {
+                                "action": "add_context_note",
+                                "params": {
+                                    "courseId": "$course.id",
+                                    "filename": "sn2-notes.md",
+                                    "content": "# SN2 Reactions\nConcerted backside attack with Walden inversion.",
+                                    "assetKind": "notes"
+                                }
+                            },
+                            {
+                                "as": "lesson_out",
+                                "action": "author_complete_lesson",
+                                "params": {
+                                    "courseId": "$course.id",
+                                    "topicId": "$unit.id",
+                                    "title": "Nucleophilic Substitution (SN2)",
+                                    "tags": ["Mechanisms", "Paper 2"],
+                                    "concepts": [
+                                        {
+                                            "title": "Backside Attack & Stereochemical Inversion",
+                                            "teachingGoal": "Explain why SN2 proceeds in one step and inverts stereochemistry.",
+                                            "slides": [{
+                                                "title": "Concerted Backside Attack",
+                                                "visual": { "kind": "mechanism", "caption": "SN2 pathway", "nodes": [], "edges": [] },
+                                                "beats": [{
+                                                    "id": "b1",
+                                                    "label": "Attack",
+                                                    "headline": "Nucleophile approaches opposite the leaving group",
+                                                    "explanation": "Overlap occurs with the antibonding C-X orbital.",
+                                                    "narration": "In an SN2 reaction, the nucleophile approaches from behind the carbon-halogen bond."
+                                                }],
+                                                "steps": ["Nucleophile attacks from opposite side"],
+                                                "narrationScript": "In an SN2 reaction, bond making and breaking happen together."
+                                            }],
+                                            "studentPromptContext": "Ask why a carbocation intermediate does not form here.",
+                                            "mentorPromptContext": "Nudge learner toward steric hindrance and concerted timing.",
+                                            "questionBank": [{
+                                                "prompt": "Explain why primary haloalkanes undergo SN2 faster than tertiary ones.",
+                                                "marks": 3,
+                                                "sourceLabel": "Chem Q1",
+                                                "criteria": [
+                                                    "Nucleophile attacks from the opposite side of the leaving group",
+                                                    "Tertiary carbons have bulky alkyl groups causing steric hindrance",
+                                                    "Backside approach is blocked so activation energy is much higher"
+                                                ]
+                                            }]
+                                        }
                                     ]
-                                }]
+                                }
                             }
                         ]
                     }
                 }
             }),
         );
-        assert!(lesson_res.mutated);
-        let authored: Value = serde_json::from_str(
-            lesson_res.response.unwrap()["result"]["content"][0]["text"]
+        assert!(batch_call.mutated);
+        let parsed: Value = serde_json::from_str(
+            batch_call.response.unwrap()["result"]["content"][0]["text"]
                 .as_str()
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(authored["lesson"]["status"], "ready");
-        assert_eq!(authored["lesson"]["tags"], json!(["Mechanisms", "Paper 2"]));
-        assert_eq!(authored["conceptCount"], 1);
+        assert_eq!(parsed["batch"], true);
+        assert_eq!(parsed["completed"], 4);
 
-        // Verify persisted cleanly in SQLite
-        let detail = db.get_course_detail(&course_id).unwrap();
+        let course_id = parsed["results"][0]["result"]["id"].as_str().unwrap();
+        let detail = db.get_course_detail(course_id).unwrap();
+        assert_eq!(detail.course.tags, vec!["Chemistry", "Organic"]);
+        assert_eq!(detail.topics.len(), 1);
         assert_eq!(detail.assets.len(), 1);
         assert_eq!(detail.lessons.len(), 1);
+        assert_eq!(detail.lessons[0].topic_id.as_deref(), Some(detail.topics[0].id.as_str()));
+        assert_eq!(detail.lessons[0].status, "ready");
+        assert_eq!(detail.lessons[0].tags, vec!["Mechanisms", "Paper 2"]);
         assert_eq!(detail.lessons[0].concept_count, 1);
+
+        // Single-action mode via `explainee` also works cleanly
+        let list_courses = dispatch_external_mcp_jsonrpc(
+            &db,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "explainee",
+                    "arguments": { "action": "list_courses" }
+                }
+            }),
+        );
+        assert!(!list_courses.mutated);
+        let courses_json: Value = serde_json::from_str(
+            list_courses.response.unwrap()["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(courses_json.as_array().unwrap().len(), 1);
     }
 }

@@ -377,7 +377,8 @@ mod tests {
             .unwrap();
         assert_eq!(ok.status(), reqwest::StatusCode::OK);
         let body: Value = ok.json().await.unwrap();
-        assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 24);
+        assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(body["result"]["tools"][0]["name"], "explainee");
 
         manager.stop().await;
     }

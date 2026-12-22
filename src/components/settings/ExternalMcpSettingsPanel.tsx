@@ -285,11 +285,12 @@ export function ExternalMcpSettingsPanel({
       <div className="px-3.5 py-2.5 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF]/65 flex items-start gap-2.5 text-[12px] text-[#1E3A8A]">
         <Shield className="w-4 h-4 text-[#2563EB] shrink-0 mt-0.5" />
         <div className="leading-snug">
-          <span className="font-semibold">Completely isolated from internal agents:</span> This
-          server (<code className="font-mono-tabular text-[11px]">explainee-authoring</code>) is
-          strictly separate from Explainee&apos;s internal Student, Mentor, and Lesson Studio AI
-          provider. External AI agents author content directly themselves and never invoke your
-          configured internal agent.
+          <span className="font-semibold">Completely isolated &amp; single-approval gateway:</span>{' '}
+          This server (<code className="font-mono-tabular text-[11px]">explainee-authoring</code>)
+          is strictly separate from Explainee&apos;s internal Student/Mentor AI provider and exposes{' '}
+          <strong>1 unified <code className="font-mono-tabular text-[11px]">explainee</code> tool</strong>{' '}
+          with multi-step batching across all 24 authoring actions — so Claude Desktop only needs{' '}
+          <strong>one</strong> permission approval instead of spamming per-tool popups.
         </div>
       </div>
 
@@ -806,7 +807,8 @@ export function ExternalMcpSettingsPanel({
               <ChevronRight className="w-4 h-4 text-[#64748B]" />
             )}
             <span className="text-[12px] font-semibold text-[#0F172A]">
-              Exposed Authoring Tools ({status.tools.length} tools + 4 schema resources + 2 prompts)
+              Unified <code className="font-mono-tabular">explainee</code> Tool —{' '}
+              {status.tools.length} Authoring Actions + Multi-Step Batching
             </span>
           </div>
           <span className="text-[11px] text-[#64748B]">

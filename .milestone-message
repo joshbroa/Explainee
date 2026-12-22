@@ -1,1 +1,1 @@
-Milestone 8 (v0.8.1): Fix Windows MSIX/Claude-Data Config Detection + Multi-Path Probing (Windsurf/VS Code Insiders) + Custom Config Path Override in External MCP Settings
+Milestone 8 (v0.8.2): Consolidate External Authoring MCP into Single Unified `explainee` Tool with Multi-Step Batching & `$ref` Chaining (Eliminates Per-Tool Approval Spam in Claude Desktop)
