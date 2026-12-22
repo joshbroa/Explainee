@@ -14,10 +14,10 @@ use crate::models::{
     xp_required_for_next_level, AddContextAssetBytesInput, AddContextAssetPathInput, AppSettings,
     AvatarConfig, BootstrapState, ConceptRecord, ContextAssetPreview, ContextAssetRecord,
     ContextPageExcerpt, CourseDetail, CourseSummary, CreateConceptInput, CreateCourseInput,
-    CreateLessonInput, CreateTopicInput, ExternalMcpConfigRecord, LessonRecord, ReorderLessonsInput,
-    TopicRecord, UpdateAiVoiceSettingsInput, UpdateConceptInput, UpdateContextAssetKindInput,
-    UpdateCourseInput, UpdateLessonInput, UpdatePreferencesInput, UpdateTopicInput, UserProfile,
-    WorkspaceCounts,
+    CreateLessonInput, CreateTopicInput, ExternalMcpConfigRecord, GlobalSearchHit, LessonRecord,
+    ReorderLessonsInput, TopicRecord, UpdateAiVoiceSettingsInput, UpdateConceptInput,
+    UpdateContextAssetKindInput, UpdateCourseInput, UpdateLessonInput, UpdatePreferencesInput,
+    UpdateTopicInput, UserProfile, WorkspaceCounts,
 };
 
 struct Migration {
@@ -56,6 +56,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 6,
         name: "006_external_mcp_and_tags",
         sql: include_str!("../migrations/006_external_mcp_and_tags.sql"),
+    },
+    Migration {
+        version: 7,
+        name: "007_practice_papers",
+        sql: include_str!("../migrations/007_practice_papers.sql"),
     },
 ];
 
@@ -97,6 +102,74 @@ impl Database {
 
     pub fn app_data_dir(&self) -> &Path {
         &self.app_data_dir
+    }
+
+    pub fn db_path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Creates a transactionally consistent single-file SQLite snapshot using `VACUUM INTO`,
+    /// safe even while the database is actively operating in WAL mode.
+    pub fn snapshot_db_to_file(&self, dest: &Path) -> AppResult<()> {
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if dest.exists() {
+            let _ = std::fs::remove_file(dest);
+        }
+        let dest_str = dest.to_string_lossy().to_string();
+        let conn = self.lock_conn()?;
+        conn.execute("VACUUM INTO ?1", params![dest_str])?;
+        Ok(())
+    }
+
+    /// Atomically replaces the active SQLite database file with a validated backup file
+    /// under the connection mutex, clearing stale WAL/SHM sidecar files and re-running
+    /// any pending schema migrations.
+    pub fn replace_db_from_file(&self, staged_db: &Path) -> AppResult<()> {
+        if self.path == Path::new(":memory:") {
+            return Err(AppError::Validation(
+                "Full vault restore requires a file-backed SQLite database.".into(),
+            ));
+        }
+
+        // Validate staged DB before touching live data
+        {
+            let check = Connection::open(staged_db)?;
+            let has_profile: bool = check.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user_profile')",
+                [],
+                |r| r.get(0),
+            )?;
+            let has_migrations: bool = check.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations')",
+                [],
+                |r| r.get(0),
+            )?;
+            if !has_profile || !has_migrations {
+                return Err(AppError::Validation(
+                    "Backup archive does not contain a valid Explainee SQLite vault.".into(),
+                ));
+            }
+        }
+
+        {
+            let mut guard = self.lock_conn()?;
+            // Close active file handle cleanly by swapping in a temporary in-memory handle
+            let old_conn = std::mem::replace(&mut *guard, Connection::open_in_memory()?);
+            drop(old_conn);
+
+            let wal = PathBuf::from(format!("{}-wal", self.path.display()));
+            let shm = PathBuf::from(format!("{}-shm", self.path.display()));
+            let _ = std::fs::remove_file(&wal);
+            let _ = std::fs::remove_file(&shm);
+
+            std::fs::copy(staged_db, &self.path)?;
+            *guard = Connection::open(&self.path)?;
+        }
+
+        self.configure_and_migrate()?;
+        Ok(())
     }
 
     pub(crate) fn lock_conn(&self) -> AppResult<std::sync::MutexGuard<'_, Connection>> {
@@ -1763,6 +1836,343 @@ impl Database {
             due_reviews_count,
         })
     }
+
+    /// Global full-workspace search across courses, topics, lessons, concepts, tags, and
+    /// Context Vault assets (filename + extracted page snippets).
+    pub fn global_search(&self, query: &str, limit: usize) -> AppResult<Vec<GlobalSearchHit>> {
+        let q = query.trim().to_lowercase();
+        let max_hits = limit.clamp(5, 80);
+        let conn = self.lock_conn()?;
+        let mut hits: Vec<(i32, GlobalSearchHit)> = Vec::new();
+
+        // 1. Courses
+        {
+            let mut stmt = conn.prepare(
+                "SELECT id, title, description, tags_json FROM courses ORDER BY sort_order ASC, updated_at DESC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })?;
+            for row in rows.flatten() {
+                let (id, title, description, tags_json) = row;
+                let tags = Self::parse_tags(&tags_json);
+                if q.is_empty() {
+                    hits.push((
+                        90,
+                        GlobalSearchHit {
+                            kind: "course".into(),
+                            id: id.clone(),
+                            title: title.clone(),
+                            subtitle: if description.trim().is_empty() {
+                                "Course".into()
+                            } else {
+                                description.clone()
+                            },
+                            course_id: id,
+                            course_title: title,
+                            lesson_id: None,
+                            tags,
+                            snippet: None,
+                        },
+                    ));
+                    continue;
+                }
+                let tl = title.to_lowercase();
+                let dl = description.to_lowercase();
+                let tag_hit = tags.iter().any(|t| t.to_lowercase().contains(&q));
+                if tl.contains(&q) || dl.contains(&q) || tag_hit {
+                    let score = if tl.starts_with(&q) {
+                        120
+                    } else if tl.contains(&q) {
+                        105
+                    } else if tag_hit {
+                        95
+                    } else {
+                        75
+                    };
+                    hits.push((
+                        score,
+                        GlobalSearchHit {
+                            kind: "course".into(),
+                            id: id.clone(),
+                            title: title.clone(),
+                            subtitle: if description.trim().is_empty() {
+                                "Course".into()
+                            } else {
+                                description.clone()
+                            },
+                            course_id: id,
+                            course_title: title,
+                            lesson_id: None,
+                            tags,
+                            snippet: None,
+                        },
+                    ));
+                }
+            }
+        }
+
+        // 2. Topics
+        if !q.is_empty() {
+            let mut stmt = conn.prepare(
+                "SELECT t.id, t.title, t.description, c.id, c.title
+                 FROM topics t
+                 JOIN courses c ON c.id = t.course_id
+                 ORDER BY t.sort_order ASC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })?;
+            for row in rows.flatten() {
+                let (id, title, description, course_id, course_title) = row;
+                let tl = title.to_lowercase();
+                let dl = description.to_lowercase();
+                if tl.contains(&q) || dl.contains(&q) {
+                    let score = if tl.contains(&q) { 92 } else { 70 };
+                    hits.push((
+                        score,
+                        GlobalSearchHit {
+                            kind: "topic".into(),
+                            id,
+                            title,
+                            subtitle: format!("Topic in {course_title}"),
+                            course_id,
+                            course_title,
+                            lesson_id: None,
+                            tags: vec![],
+                            snippet: if description.trim().is_empty() {
+                                None
+                            } else {
+                                Some(description)
+                            },
+                        },
+                    ));
+                }
+            }
+        }
+
+        // 3. Lessons
+        {
+            let mut stmt = conn.prepare(
+                "SELECT l.id, l.title, l.description, l.tags_json, l.status, c.id, c.title, COALESCE(t.title, '')
+                 FROM lessons l
+                 JOIN courses c ON c.id = l.course_id
+                 LEFT JOIN topics t ON t.id = l.topic_id
+                 ORDER BY l.updated_at DESC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                ))
+            })?;
+            let mut empty_lesson_count = 0usize;
+            for row in rows.flatten() {
+                let (id, title, description, tags_json, status, course_id, course_title, topic_title) =
+                    row;
+                let tags = Self::parse_tags(&tags_json);
+                let path_sub = if topic_title.is_empty() {
+                    format!("{course_title} · {status}")
+                } else {
+                    format!("{course_title} / {topic_title} · {status}")
+                };
+
+                if q.is_empty() {
+                    if empty_lesson_count < 8 {
+                        empty_lesson_count += 1;
+                        hits.push((
+                            80,
+                            GlobalSearchHit {
+                                kind: "lesson".into(),
+                                id: id.clone(),
+                                title,
+                                subtitle: path_sub,
+                                course_id,
+                                course_title,
+                                lesson_id: Some(id),
+                                tags,
+                                snippet: None,
+                            },
+                        ));
+                    }
+                    continue;
+                }
+
+                let tl = title.to_lowercase();
+                let dl = description.to_lowercase();
+                let tag_hit = tags.iter().any(|t| t.to_lowercase().contains(&q));
+                if tl.contains(&q) || dl.contains(&q) || tag_hit {
+                    let score = if tl.starts_with(&q) {
+                        115
+                    } else if tl.contains(&q) {
+                        100
+                    } else if tag_hit {
+                        92
+                    } else {
+                        72
+                    };
+                    hits.push((
+                        score,
+                        GlobalSearchHit {
+                            kind: "lesson".into(),
+                            id: id.clone(),
+                            title,
+                            subtitle: path_sub,
+                            course_id,
+                            course_title,
+                            lesson_id: Some(id),
+                            tags,
+                            snippet: if description.trim().is_empty() {
+                                None
+                            } else {
+                                Some(description)
+                            },
+                        },
+                    ));
+                }
+            }
+        }
+
+        // 4. Concepts
+        if !q.is_empty() {
+            let mut stmt = conn.prepare(
+                "SELECT k.id, k.title, k.teaching_goal, l.id, l.title, c.id, c.title
+                 FROM concepts k
+                 JOIN lessons l ON l.id = k.lesson_id
+                 JOIN courses c ON c.id = l.course_id
+                 ORDER BY k.sort_order ASC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                ))
+            })?;
+            for row in rows.flatten() {
+                let (id, title, goal, lesson_id, lesson_title, course_id, course_title) = row;
+                let tl = title.to_lowercase();
+                let gl = goal.to_lowercase();
+                if tl.contains(&q) || gl.contains(&q) {
+                    let score = if tl.contains(&q) { 96 } else { 74 };
+                    hits.push((
+                        score,
+                        GlobalSearchHit {
+                            kind: "concept".into(),
+                            id,
+                            title,
+                            subtitle: format!("{course_title} · {lesson_title}"),
+                            course_id,
+                            course_title,
+                            lesson_id: Some(lesson_id),
+                            tags: vec![],
+                            snippet: if goal.trim().is_empty() {
+                                None
+                            } else {
+                                Some(goal)
+                            },
+                        },
+                    ));
+                }
+            }
+
+            // 5. Context Vault Assets (filename, kind, extracted page text)
+            let mut stmt = conn.prepare(
+                "SELECT a.id, a.original_filename, a.asset_kind, a.extracted_text_json, a.lesson_id, c.id, c.title
+                 FROM context_assets a
+                 JOIN courses c ON c.id = a.course_id
+                 ORDER BY a.created_at DESC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                ))
+            })?;
+            for row in rows.flatten() {
+                let (id, filename, asset_kind, extracted_json, lesson_id, course_id, course_title) =
+                    row;
+                let fl = filename.to_lowercase();
+                let kl = asset_kind.to_lowercase();
+                let mut matched_snippet: Option<String> = None;
+                let mut score = 0;
+
+                if fl.contains(&q) {
+                    score = 88;
+                } else if kl.contains(&q) {
+                    score = 68;
+                }
+
+                if score == 0 {
+                    if let Ok(pages) =
+                        serde_json::from_str::<Vec<ContextPageExcerpt>>(&extracted_json)
+                    {
+                        for p in pages {
+                            let lower = p.text.to_lowercase();
+                            if let Some(byte_idx) = lower.find(&q) {
+                                // Safe char-boundary snippet window
+                                let chars: Vec<char> = p.text.chars().collect();
+                                let char_pos = p.text[..byte_idx].chars().count();
+                                let start = char_pos.saturating_sub(36);
+                                let end = (char_pos + 110).min(chars.len());
+                                let raw: String = chars[start..end].iter().collect();
+                                let cleaned = raw.replace('\n', " ").trim().to_string();
+                                matched_snippet = Some(format!("p.{}: …{}…", p.page_number, cleaned));
+                                score = 66;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if score > 0 {
+                    hits.push((
+                        score,
+                        GlobalSearchHit {
+                            kind: "asset".into(),
+                            id,
+                            title: filename,
+                            subtitle: format!("{course_title} · Vault ({})", asset_kind.replace('_', " ")),
+                            course_id,
+                            course_title,
+                            lesson_id,
+                            tags: vec![],
+                            snippet: matched_snippet,
+                        },
+                    ));
+                }
+            }
+        }
+
+        hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
+        Ok(hits.into_iter().take(max_hits).map(|(_, h)| h).collect())
+    }
 }
 
 #[cfg(test)]
@@ -1994,5 +2404,67 @@ mod tests {
             third_detail.lessons[0].topic_id.as_deref(),
             Some(third_detail.topics[0].id.as_str())
         );
+    }
+
+    #[test]
+    fn global_search_matches_courses_lessons_tags_concepts_and_assets() {
+        let db = Database::open_in_memory().unwrap();
+        let course = db
+            .create_course(CreateCourseInput {
+                title: "Quantum Mechanics".into(),
+                description: Some("Wavefunctions and operators".into()),
+                accent_color: None,
+            })
+            .unwrap();
+        db.set_course_tags(&course.id, vec!["Physics".into(), "Year-2".into()])
+            .unwrap();
+        let lesson = db
+            .create_lesson(CreateLessonInput {
+                course_id: course.id.clone(),
+                topic_id: None,
+                title: "Photoelectric Effect".into(),
+                description: Some("Threshold frequency and work function".into()),
+                estimated_minutes: Some(15),
+            })
+            .unwrap();
+        db.set_lesson_tags(&lesson.id, vec!["Exam-High-Yield".into()])
+            .unwrap();
+        db.create_concept(CreateConceptInput {
+            lesson_id: lesson.id.clone(),
+            title: "Stopping Potential".into(),
+            teaching_goal: Some("Relate kinetic energy to stopping voltage".into()),
+            slide_deck_json: None,
+            student_prompt_context: None,
+            mentor_prompt_context: None,
+            question_bank_json: None,
+        })
+        .unwrap();
+        db.add_context_asset_bytes(AddContextAssetBytesInput {
+            course_id: course.id.clone(),
+            lesson_id: Some(lesson.id.clone()),
+            filename: "millikan_lab.md".into(),
+            bytes: b"Planck constant h can be extracted from the gradient of stopping voltage."
+                .to_vec(),
+            asset_kind: Some("notes".into()),
+        })
+        .unwrap();
+
+        // Search by tag
+        let tag_hits = db.global_search("Exam-High-Yield", 20).unwrap();
+        assert!(tag_hits.iter().any(|h| h.kind == "lesson" && h.id == lesson.id));
+
+        // Search inside Context Vault extracted text
+        let vault_hits = db.global_search("Planck constant", 20).unwrap();
+        assert!(vault_hits
+            .iter()
+            .any(|h| h.kind == "asset" && h.title == "millikan_lab.md" && h.snippet.is_some()));
+
+        // Search by concept title
+        let concept_hits = db.global_search("Stopping Potential", 20).unwrap();
+        assert!(concept_hits.iter().any(|h| h.kind == "concept"));
+
+        // Empty query returns quick-jump items
+        let recent = db.global_search("", 20).unwrap();
+        assert!(!recent.is_empty());
     }
 }

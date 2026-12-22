@@ -14,6 +14,7 @@ interface AppShellProps {
   onToggleNav: () => void;
   onSelectSection: (section: NavSectionId) => void;
   onOpenShortcuts?: () => void;
+  onOpenSearch?: () => void;
   children: ReactNode;
 }
 
@@ -27,6 +28,7 @@ export function AppShell({
   onToggleNav,
   onSelectSection,
   onOpenShortcuts,
+  onOpenSearch,
   children,
 }: AppShellProps) {
   return (
@@ -48,6 +50,7 @@ export function AppShell({
           headerCenter={headerCenter}
           profile={profile}
           onNavigate={onSelectSection}
+          onOpenSearch={onOpenSearch}
         />
 
         <main

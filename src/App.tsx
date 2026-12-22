@@ -5,6 +5,7 @@ import { sfx } from './audio/sfx';
 import { stopSpeaking, warmUpNarrationEngine } from './audio/voice';
 import { StreakChestPopup } from './components/gamification/StreakChestPopup';
 import { AppShell } from './components/shell/AppShell';
+import { CommandPaletteModal } from './components/shell/CommandPaletteModal';
 import { KeyboardShortcutsModal } from './components/shell/KeyboardShortcutsModal';
 import {
   advanceLessonStep,
@@ -24,6 +25,7 @@ import { CoursesView } from './views/CoursesView';
 import { HomeView } from './views/HomeView';
 import { LessonRunnerView } from './views/LessonRunnerView';
 import { LessonStudioView } from './views/LessonStudioView';
+import { PracticeView } from './views/PracticeView';
 import { ProfileView } from './views/ProfileView';
 import { SettingsHubView } from './views/SettingsHubView';
 import { ShopView } from './views/ShopView';
@@ -37,6 +39,7 @@ const SECTION_META: Record<
   studio: { crumbParent: 'Courses', crumbCurrent: 'Lesson Studio' },
   lesson: { crumbParent: 'Courses', crumbCurrent: 'Active Lesson' },
   consolidation: { crumbParent: 'Spaced Repetition', crumbCurrent: 'Consolidation Hub' },
+  practice: { crumbParent: 'Exam Practice', crumbCurrent: 'Practice Paper Studio' },
   shop: { crumbParent: 'Rewards', crumbCurrent: 'Gem Shop & Agent Roster' },
   profile: { crumbParent: 'Learner', crumbCurrent: 'Character Creator & Stats' },
   settings: { crumbParent: 'Preferences', crumbCurrent: 'AI Provider Hub' },
@@ -53,6 +56,7 @@ export default function App() {
   const [activeSession, setActiveSession] = useState<LessonSessionView | null>(null);
   const [shopInitialTab, setShopInitialTab] = useState<'all' | 'chests'>('all');
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [streakPopup, setStreakPopup] = useState<{
     streakCount: number;
     chestLabel: string;
@@ -186,6 +190,13 @@ export default function App() {
 
       const mod = e.ctrlKey || e.metaKey;
 
+      if (mod && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        sfx.play('ui_click');
+        setSearchOpen((prev) => !prev);
+        return;
+      }
+
       if (mod && e.key.toLowerCase() === 'b') {
         e.preventDefault();
         sfx.play('ui_click');
@@ -212,8 +223,9 @@ export default function App() {
           '1': 'home',
           '2': 'courses',
           '3': 'consolidation',
-          '4': 'shop',
-          '5': 'profile',
+          '4': 'practice',
+          '5': 'shop',
+          '6': 'profile',
         };
         const dest = map[e.key];
         if (dest) {
@@ -370,6 +382,7 @@ export default function App() {
         onToggleNav={() => setNavExpanded((prev) => !prev)}
         onSelectSection={handleSelectSection}
         onOpenShortcuts={() => setShortcutsOpen(true)}
+        onOpenSearch={() => setSearchOpen(true)}
       >
       {activeSection === 'home' && (
         <HomeView
@@ -426,6 +439,13 @@ export default function App() {
         />
       )}
 
+      {activeSection === 'practice' && (
+        <PracticeView
+          onNavigateCourses={() => handleSelectSection('courses')}
+          onNavigateConsolidation={() => handleSelectSection('consolidation')}
+        />
+      )}
+
       {activeSection === 'shop' && (
         <ShopView
           profile={bootstrap.profile}
@@ -451,6 +471,13 @@ export default function App() {
           />
         )}
       </AppShell>
+      <CommandPaletteModal
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        onOpenCourse={(cid) => handleOpenCourse(cid)}
+        onOpenStudio={(cid, lid) => handleOpenStudio(cid, lid)}
+        onLaunchLesson={(lid) => void handleLaunchLesson(lid, 'learn')}
+      />
       <KeyboardShortcutsModal
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}

@@ -1,5 +1,6 @@
 import {
   BookOpen,
+  ClipboardCheck,
   Home,
   Keyboard,
   Layers,
@@ -28,6 +29,7 @@ const PRIMARY_NAV_ITEMS: Array<{
   { id: 'home', label: 'Home', icon: Home },
   { id: 'courses', label: 'Courses', icon: BookOpen },
   { id: 'consolidation', label: 'Consolidation', icon: Layers },
+  { id: 'practice', label: 'Practice', icon: ClipboardCheck },
   { id: 'shop', label: 'Shop', icon: ShoppingBag },
   { id: 'profile', label: 'Profile', icon: User },
 ];

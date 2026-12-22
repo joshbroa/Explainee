@@ -144,6 +144,35 @@ function drawStrokeList(
   }
 }
 
+/**
+ * Renders any WhiteboardStroke[] list offscreen into a crisp 800x600 PNG base64 string
+ * (without interrupting the live UI). Used by Practice Mode to rasterize frozen 0:00
+ * snapshot strokes and final submission strokes identically on submit.
+ */
+export function renderWhiteboardStrokesToPngBase64(
+  strokes: WhiteboardStroke[],
+): string | null {
+  if (!strokes || strokes.length === 0) return null;
+  if (typeof document === 'undefined') return null;
+  const off = document.createElement('canvas');
+  off.width = WORLD_W;
+  off.height = WORLD_H;
+  const ctx = off.getContext('2d');
+  if (!ctx) return null;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+  // Subtle blueprint dot grid
+  ctx.fillStyle = '#E2E8F0';
+  for (let gx = 20; gx < WORLD_W; gx += 20) {
+    for (let gy = 20; gy < WORLD_H; gy += 20) {
+      ctx.fillRect(gx, gy, 1, 1);
+    }
+  }
+  drawStrokeList(ctx, strokes, 1, 0, 0);
+  const dataUrl = off.toDataURL('image/png');
+  return dataUrl.split(',')[1] ?? null;
+}
+
 export const WhiteboardPane = forwardRef<WhiteboardHandle, WhiteboardPaneProps>(
   function WhiteboardPane(
     { conceptLabel, isPrimary, onSwapFocus, strokes, setStrokes, statusNotice },

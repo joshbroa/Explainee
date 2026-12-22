@@ -1848,6 +1848,496 @@ impl Database {
     }
 }
 
+// ============================================================================
+// WEAK-SPOT & MISSED-CRITERIA POST-MORTEM REPORT
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeakCriterionItem {
+    pub index: usize,
+    pub text: String,
+    pub cleared_later: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeakSpotItem {
+    pub concept_id: String,
+    pub concept_title: String,
+    pub lesson_id: String,
+    pub lesson_title: String,
+    pub course_id: String,
+    pub course_title: String,
+    pub topic_title: Option<String>,
+    pub latest_rating: Option<String>,
+    pub worst_rating: Option<String>,
+    pub last_marks_awarded: i64,
+    pub last_marks_total: i64,
+    pub lapses: i64,
+    pub difficulty: f64,
+    pub retrievability_pct: i64,
+    pub last_reviewed_at: Option<String>,
+    pub question_prompt: String,
+    pub missed_criteria: Vec<WeakCriterionItem>,
+    pub weakness_score: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeakSpotsReport {
+    pub total_weak_concepts: usize,
+    pub total_missed_criteria: usize,
+    pub total_lapses: i64,
+    pub items: Vec<WeakSpotItem>,
+}
+
+fn rating_severity(rating_id: &str) -> i64 {
+    match rating_id {
+        "blunder" => 40,
+        "miss" => 32,
+        "mistake" => 24,
+        "inaccuracy" => 14,
+        "book" => 4,
+        "good" => 2,
+        "excellent" | "best" | "great" | "brilliant" => 0,
+        _ => 0,
+    }
+}
+
+pub fn get_weak_spots_report(db: &Database) -> AppResult<WeakSpotsReport> {
+    use crate::lesson_engine::SessionProgressState;
+    use std::collections::HashMap;
+
+    #[derive(Default)]
+    struct ConceptSignal {
+        latest_rating: Option<String>,
+        latest_rating_at: Option<String>,
+        worst_rating: Option<String>,
+        worst_severity: i64,
+        last_marks_awarded: i64,
+        last_marks_total: i64,
+        has_marks_record: bool,
+        question_prompt: Option<String>,
+        missed_criteria: Vec<WeakCriterionItem>,
+    }
+
+    let conn = db.lock_conn()?;
+    let now = Utc::now();
+
+    // 1. Load all concepts with course/topic/lesson metadata + optional FSRS state
+    struct ConceptMeta {
+        concept_id: String,
+        concept_title: String,
+        lesson_id: String,
+        lesson_title: String,
+        course_id: String,
+        course_title: String,
+        topic_title: Option<String>,
+        question_bank: Vec<QuestionItem>,
+        lapses: i64,
+        difficulty: f64,
+        retrievability_pct: i64,
+        last_reviewed_at: Option<String>,
+        has_fsrs: bool,
+    }
+
+    let mut metas: HashMap<String, ConceptMeta> = HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT k.id, k.title, l.id, l.title, c.id, c.title, t.title, k.question_bank_json,
+                    f.stability, f.difficulty, f.lapses, f.last_reviewed_at
+             FROM concepts k
+             JOIN lessons l ON l.id = k.lesson_id
+             JOIN courses c ON c.id = l.course_id
+             LEFT JOIN topics t ON t.id = l.topic_id
+             LEFT JOIN fsrs_states f ON f.concept_id = k.id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, String>(7)?,
+                r.get::<_, Option<f64>>(8)?,
+                r.get::<_, Option<f64>>(9)?,
+                r.get::<_, Option<i64>>(10)?,
+                r.get::<_, Option<String>>(11)?,
+            ))
+        })?;
+
+        for row in rows.flatten() {
+            let (
+                concept_id,
+                concept_title,
+                lesson_id,
+                lesson_title,
+                course_id,
+                course_title,
+                topic_title,
+                qbank_json,
+                stability_opt,
+                diff_opt,
+                lapses_opt,
+                last_rev_opt,
+            ) = row;
+            let question_bank: Vec<QuestionItem> =
+                serde_json::from_str(&qbank_json).unwrap_or_default();
+            let has_fsrs = stability_opt.is_some();
+            let stability = stability_opt.unwrap_or(0.0);
+            let difficulty = diff_opt.unwrap_or(0.0);
+            let lapses = lapses_opt.unwrap_or(0);
+            let retrievability_pct = if has_fsrs && stability > 0.01 {
+                let elapsed_days = last_rev_opt
+                    .as_deref()
+                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                    .map(|dt| {
+                        ((now - dt.with_timezone(&Utc)).num_seconds().max(0) as f64) / 86400.0
+                    })
+                    .unwrap_or(0.0);
+                let mem = MemoryState {
+                    stability: stability as f32,
+                    difficulty: difficulty as f32,
+                };
+                (current_retrievability(mem, elapsed_days as f32, FSRS5_DEFAULT_DECAY) * 100.0)
+                    .round()
+                    .clamp(0.0, 100.0) as i64
+            } else {
+                100
+            };
+
+            metas.insert(
+                concept_id.clone(),
+                ConceptMeta {
+                    concept_id,
+                    concept_title,
+                    lesson_id,
+                    lesson_title,
+                    course_id,
+                    course_title,
+                    topic_title,
+                    question_bank,
+                    lapses,
+                    difficulty,
+                    retrievability_pct,
+                    last_reviewed_at: last_rev_opt,
+                    has_fsrs,
+                },
+            );
+        }
+    }
+
+    let mut signals: HashMap<String, ConceptSignal> = HashMap::new();
+
+    // 2. Scan graded lesson session_messages for ratings, first-attempt marks, and missed criteria
+    {
+        let mut stmt = conn.prepare(
+            "SELECT concept_id, chess_rating, marks_awarded, marks_total, evaluation_json, created_at
+             FROM session_messages
+             WHERE concept_id IS NOT NULL AND sender_role = 'user' AND chess_rating IS NOT NULL
+             ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })?;
+        for row in rows.flatten() {
+            let (cid, rating, marks_awarded, marks_total, eval_json, created_at) = row;
+            let Some(meta) = metas.get(&cid) else {
+                continue;
+            };
+            let sig = signals.entry(cid.clone()).or_default();
+            let sev = rating_severity(&rating);
+            if sev >= sig.worst_severity && sev > 0 {
+                sig.worst_severity = sev;
+                sig.worst_rating = Some(rating.clone());
+            }
+            if sig
+                .latest_rating_at
+                .as_deref()
+                .map(|prev| created_at.as_str() >= prev)
+                .unwrap_or(true)
+            {
+                sig.latest_rating = Some(rating);
+                sig.latest_rating_at = Some(created_at);
+            }
+            if let Some(eval_str) = eval_json {
+                if let Ok(eval) = serde_json::from_str::<RatingEvaluation>(&eval_str) {
+                    if eval.is_first_attempt {
+                        sig.last_marks_awarded = eval.marks_awarded;
+                        sig.last_marks_total = eval.marks_total;
+                        sig.has_marks_record = true;
+                        let q = meta.question_bank.first();
+                        if let Some(q_item) = q {
+                            sig.question_prompt = Some(q_item.prompt.clone());
+                            let missed: Vec<WeakCriterionItem> = eval
+                                .criteria
+                                .iter()
+                                .filter(|c| !c.cleared)
+                                .filter_map(|c| {
+                                    q_item.criteria.get(c.index).map(|full_text| WeakCriterionItem {
+                                        index: c.index,
+                                        text: full_text.clone(),
+                                        cleared_later: false,
+                                    })
+                                })
+                                .collect();
+                            if !missed.is_empty() {
+                                sig.missed_criteria = missed;
+                            }
+                        }
+                    } else if !sig.missed_criteria.is_empty() {
+                        // Mark any previously missed criteria that were cleared on follow-up
+                        for mc in &mut sig.missed_criteria {
+                            if eval.criteria.iter().any(|c| c.index == mc.index && c.cleared) {
+                                mc.cleared_later = true;
+                            }
+                        }
+                    }
+                }
+            } else if let (Some(a), Some(t)) = (marks_awarded, marks_total) {
+                sig.last_marks_awarded = a;
+                sig.last_marks_total = t;
+                sig.has_marks_record = true;
+            }
+        }
+    }
+
+    // 3. Scan lesson_sessions state_json to catch any missed criteria even if eval_json wasn't stored
+    {
+        let mut stmt = conn.prepare(
+            "SELECT state_json FROM lesson_sessions ORDER BY updated_at ASC",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        for state_str in rows.flatten() {
+            let Ok(state) = serde_json::from_str::<SessionProgressState>(&state_str) else {
+                continue;
+            };
+            for (cid, prog) in state.concepts {
+                if !prog.first_attempt_done {
+                    continue;
+                }
+                let Some(meta) = metas.get(&cid) else {
+                    continue;
+                };
+                let sig = signals.entry(cid.clone()).or_default();
+                if !sig.has_marks_record {
+                    sig.last_marks_awarded = prog.first_attempt_marks;
+                    sig.last_marks_total = prog.total_marks;
+                    sig.has_marks_record = true;
+                }
+                if sig.missed_criteria.is_empty() && prog.first_attempt_marks < prog.total_marks {
+                    if let Some(q_item) = meta
+                        .question_bank
+                        .get(prog.question_index)
+                        .or_else(|| meta.question_bank.first())
+                    {
+                        sig.question_prompt = Some(q_item.prompt.clone());
+                        let cleared: HashSet<usize> =
+                            prog.cleared_criteria_indices.iter().copied().collect();
+                        let missed: Vec<WeakCriterionItem> = q_item
+                            .criteria
+                            .iter()
+                            .enumerate()
+                            .filter(|(idx, _)| !cleared.contains(idx))
+                            .map(|(idx, text)| WeakCriterionItem {
+                                index: idx,
+                                text: text.clone(),
+                                cleared_later: false,
+                            })
+                            .collect();
+                        if !missed.is_empty() {
+                            sig.missed_criteria = missed;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Scan consolidation_sessions (items_json + messages_json) — newest overrides older
+    {
+        let mut stmt = conn.prepare(
+            "SELECT items_json, messages_json FROM consolidation_sessions ORDER BY updated_at ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for row in rows.flatten() {
+            let (items_json, messages_json) = row;
+            let items: Vec<ConsolidationItemState> =
+                serde_json::from_str(&items_json).unwrap_or_default();
+            let msgs: Vec<ConsolidationMessage> =
+                serde_json::from_str(&messages_json).unwrap_or_default();
+
+            for (idx, item) in items.iter().enumerate() {
+                if !item.first_attempt_done {
+                    continue;
+                }
+                if !metas.contains_key(&item.concept_id) {
+                    continue;
+                }
+                let sig = signals.entry(item.concept_id.clone()).or_default();
+                sig.last_marks_awarded = item.first_attempt_marks;
+                sig.last_marks_total = item.marks;
+                sig.has_marks_record = true;
+                sig.question_prompt = Some(item.question_prompt.clone());
+
+                // Inspect user messages for this item
+                let item_msgs: Vec<&ConsolidationMessage> = msgs
+                    .iter()
+                    .filter(|m| m.item_index == idx && m.sender_role == "user")
+                    .collect();
+
+                let mut first_attempt_cleared: Option<HashSet<usize>> = None;
+                for m in &item_msgs {
+                    if let Some(ref rating) = m.chess_rating {
+                        let sev = rating_severity(rating);
+                        if sev >= sig.worst_severity && sev > 0 {
+                            sig.worst_severity = sev;
+                            sig.worst_rating = Some(rating.clone());
+                        }
+                        if sig
+                            .latest_rating_at
+                            .as_deref()
+                            .map(|prev| m.created_at.as_str() >= prev)
+                            .unwrap_or(true)
+                        {
+                            sig.latest_rating = Some(rating.clone());
+                            sig.latest_rating_at = Some(m.created_at.clone());
+                        }
+                    }
+                    if let Some(ref eval) = m.evaluation {
+                        if eval.is_first_attempt {
+                            first_attempt_cleared = Some(
+                                eval.criteria
+                                    .iter()
+                                    .filter(|c| c.cleared)
+                                    .map(|c| c.index)
+                                    .collect(),
+                            );
+                        }
+                    }
+                }
+
+                let final_cleared: HashSet<usize> = item.cleared_indices.iter().copied().collect();
+                let first_cleared = first_attempt_cleared.unwrap_or_else(|| final_cleared.clone());
+                let missed: Vec<WeakCriterionItem> = item
+                    .criteria
+                    .iter()
+                    .enumerate()
+                    .filter(|(c_idx, _)| !first_cleared.contains(c_idx))
+                    .map(|(c_idx, text)| WeakCriterionItem {
+                        index: c_idx,
+                        text: text.clone(),
+                        cleared_later: final_cleared.contains(&c_idx),
+                    })
+                    .collect();
+
+                if !missed.is_empty() {
+                    sig.missed_criteria = missed;
+                } else if item.first_attempt_marks >= item.marks {
+                    // Concept was aced cleanly in a newer Consolidation session
+                    sig.missed_criteria.clear();
+                }
+            }
+        }
+    }
+
+    // 5. Assemble prioritized WeakSpotItems
+    let mut items: Vec<WeakSpotItem> = Vec::new();
+    for (cid, meta) in metas {
+        let sig = signals.remove(&cid).unwrap_or_default();
+        let dropped_marks = sig.has_marks_record && sig.last_marks_awarded < sig.last_marks_total;
+        let has_bad_rating = sig.worst_severity >= 14;
+        let high_difficulty = meta.has_fsrs && meta.difficulty >= 6.5;
+        let low_retrievability = meta.has_fsrs && meta.retrievability_pct < 75;
+        let has_lapses = meta.lapses > 0;
+
+        if !(dropped_marks
+            || !sig.missed_criteria.is_empty()
+            || has_bad_rating
+            || has_lapses
+            || high_difficulty
+            || low_retrievability)
+        {
+            continue;
+        }
+
+        let unresolved_missed = sig
+            .missed_criteria
+            .iter()
+            .filter(|c| !c.cleared_later)
+            .count() as i64;
+        let total_missed = sig.missed_criteria.len() as i64;
+        let missed_marks = (sig.last_marks_total - sig.last_marks_awarded).max(0);
+        let weakness_score = sig.worst_severity
+            + unresolved_missed * 18
+            + total_missed * 6
+            + missed_marks * 10
+            + meta.lapses * 15
+            + if high_difficulty { 12 } else { 0 }
+            + if low_retrievability {
+                (100 - meta.retrievability_pct) / 4
+            } else {
+                0
+            };
+
+        let question_prompt = sig
+            .question_prompt
+            .or_else(|| meta.question_bank.first().map(|q| q.prompt.clone()))
+            .unwrap_or_else(|| format!("Explain {} clearly from memory.", meta.concept_title));
+
+        items.push(WeakSpotItem {
+            concept_id: meta.concept_id,
+            concept_title: meta.concept_title,
+            lesson_id: meta.lesson_id,
+            lesson_title: meta.lesson_title,
+            course_id: meta.course_id,
+            course_title: meta.course_title,
+            topic_title: meta.topic_title,
+            latest_rating: sig.latest_rating,
+            worst_rating: sig.worst_rating,
+            last_marks_awarded: sig.last_marks_awarded,
+            last_marks_total: sig.last_marks_total,
+            lapses: meta.lapses,
+            difficulty: (meta.difficulty * 10.0).round() / 10.0,
+            retrievability_pct: meta.retrievability_pct,
+            last_reviewed_at: meta.last_reviewed_at,
+            question_prompt,
+            missed_criteria: sig.missed_criteria,
+            weakness_score,
+        });
+    }
+
+    items.sort_by(|a, b| {
+        b.weakness_score
+            .cmp(&a.weakness_score)
+            .then_with(|| a.concept_title.cmp(&b.concept_title))
+    });
+
+    let total_weak_concepts = items.len();
+    let total_missed_criteria = items.iter().map(|i| i.missed_criteria.len()).sum();
+    let total_lapses = items.iter().map(|i| i.lapses).sum();
+
+    Ok(WeakSpotsReport {
+        total_weak_concepts,
+        total_missed_criteria,
+        total_lapses,
+        items,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2017,5 +2507,81 @@ mod tests {
         // Complete the sprint
         let completed = advance_consolidation_item(&db, &session.session_id).unwrap();
         assert_eq!(completed.status, "completed");
+    }
+
+    #[tokio::test]
+    async fn weak_spots_report_identifies_missed_criteria_and_bad_ratings() {
+        let db = Database::open_in_memory().unwrap();
+        let course = db
+            .create_course(CreateCourseInput {
+                title: "Physics".into(),
+                description: None,
+                accent_color: None,
+            })
+            .unwrap();
+        let lesson = db
+            .create_lesson(CreateLessonInput {
+                course_id: course.id.clone(),
+                topic_id: None,
+                title: "Diffraction".into(),
+                description: None,
+                estimated_minutes: Some(15),
+            })
+            .unwrap();
+        let c1 = db
+            .create_concept(CreateConceptInput {
+                lesson_id: lesson.id.clone(),
+                title: "Grating Equation".into(),
+                teaching_goal: Some("Derive constructive maxima condition".into()),
+                slide_deck_json: None,
+                student_prompt_context: None,
+                mentor_prompt_context: None,
+                question_bank_json: Some(
+                    json!([{
+                        "prompt": "State the diffraction grating condition for maxima.",
+                        "marks": 3,
+                        "criteria": [
+                            "Path difference between adjacent slits equals d sin theta",
+                            "Constructive interference requires path difference equal to n lambda",
+                            "n is an integer order of diffraction"
+                        ]
+                    }])
+                    .to_string(),
+                ),
+            })
+            .unwrap();
+
+        let session = start_consolidation_session(
+            &db,
+            StartConsolidationInput {
+                concept_ids: Some(vec![c1.id.clone()]),
+                max_items: Some(3),
+                include_upcoming_if_none_due: Some(true),
+            },
+        )
+        .await
+        .unwrap();
+
+        // Submit an incomplete / blunder answer so criteria are missed
+        let _ = submit_consolidation_answer(
+            &db,
+            SubmitConsolidationAnswerInput {
+                session_id: session.session_id.clone(),
+                user_text: "I am not sure, light just bends.".into(),
+                whiteboard_png_base64: None,
+                whiteboard_strokes_json: None,
+                timer_gems_available: 30,
+            },
+        )
+        .await
+        .unwrap();
+
+        let report = get_weak_spots_report(&db).unwrap();
+        assert_eq!(report.total_weak_concepts, 1);
+        assert!(report.total_missed_criteria >= 2);
+        let item = &report.items[0];
+        assert_eq!(item.concept_id, c1.id);
+        assert!(item.last_marks_awarded < item.last_marks_total);
+        assert!(!item.missed_criteria.is_empty());
     }
 }

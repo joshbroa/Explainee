@@ -33,6 +33,7 @@ import {
   GamificationStateDto,
   GeneratedLessonResult,
   GenerateLessonInput,
+  GlobalSearchHit,
   ImportArchiveResult,
   InventoryBoostDto,
   KeySlotStatus,
@@ -43,6 +44,10 @@ import {
   McpServerStatus,
   OpenChestRewardDto,
   PendingChestDto,
+  PracticePaperReviewView,
+  PracticePaperSessionView,
+  PracticePoolFilter,
+  PracticePoolSummary,
   ProfileStatsDto,
   ProviderHealth,
   QuestionBankItem,
@@ -50,6 +55,8 @@ import {
   RedactedCriterion,
   SessionMessageDto,
   ShopItemDto,
+  StartPracticePaperInput,
+  SubmitPracticePaperInput,
   SynthesizeTtsResult,
   TopicRecord,
   TranscribeSttResult,
@@ -60,6 +67,9 @@ import {
   UpdateLessonInput,
   UpdatePreferencesInput,
   UpdateTopicInput,
+  VaultBackupResult,
+  VaultRestoreResult,
+  WeakSpotsReport,
 } from '../types/domain';
 
 const BROWSER_STATE_KEY = 'explainee_browser_preview_state_v2';
@@ -83,6 +93,7 @@ interface BrowserStore {
     title: string;
     description: string;
     accentColor: string;
+    tags?: string[];
     sortOrder: number;
     createdAt: string;
     updatedAt: string;
@@ -197,6 +208,7 @@ function buildBrowserCourseSummary(
     title: c.title,
     description: c.description,
     accentColor: c.accentColor,
+    tags: c.tags ?? [],
     sortOrder: c.sortOrder,
     topicsCount: courseTopics.length,
     lessonsCount: courseLessons.length,
@@ -4094,5 +4106,698 @@ export async function pickCustomMcpConfigFile(): Promise<string | null> {
     filters: [{ name: 'MCP Config Files', extensions: ['json', 'toml'] }],
   });
   return typeof selected === 'string' ? selected : null;
+}
+
+// ============================================================================
+// MILESTONE 9: TAGS, GLOBAL SEARCH (Ctrl+K), FULL VAULT BACKUP, WEAK SPOTS
+// ============================================================================
+
+function normalizeTagsBrowser(tags: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of tags) {
+    const trimmed = raw.trim().slice(0, 40);
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+export async function setCourseTags(
+  courseId: string,
+  tags: string[],
+): Promise<CourseSummary> {
+  if (isTauriRuntime()) {
+    return invoke<CourseSummary>('set_course_tags', { courseId, tags });
+  }
+  const store = readBrowserStore();
+  const c = store.courses.find((item) => item.id === courseId);
+  if (!c) throw new Error('Course not found');
+  c.tags = normalizeTagsBrowser(tags);
+  c.updatedAt = new Date().toISOString();
+  writeBrowserStore(store);
+  const all = await listCourses();
+  const updated = all.find((x) => x.id === courseId);
+  if (!updated) throw new Error('Course not found');
+  return updated;
+}
+
+export async function setLessonTags(
+  lessonId: string,
+  tags: string[],
+): Promise<LessonRecord> {
+  if (isTauriRuntime()) {
+    return invoke<LessonRecord>('set_lesson_tags', { lessonId, tags });
+  }
+  const store = readBrowserStore();
+  const lesson = store.lessons.find((l) => l.id === lessonId);
+  if (!lesson) throw new Error('Lesson not found');
+  lesson.tags = normalizeTagsBrowser(tags);
+  lesson.updatedAt = new Date().toISOString();
+  writeBrowserStore(store);
+  return { ...lesson };
+}
+
+export async function globalSearch(
+  query: string,
+  limit = 28,
+): Promise<GlobalSearchHit[]> {
+  if (isTauriRuntime()) {
+    return invoke<GlobalSearchHit[]>('global_search', { query, limit });
+  }
+  const store = readBrowserStore();
+  const q = query.trim().toLowerCase();
+  const hits: GlobalSearchHit[] = [];
+
+  for (const c of store.courses) {
+    const tags = c.tags ?? [];
+    if (
+      !q ||
+      c.title.toLowerCase().includes(q) ||
+      c.description.toLowerCase().includes(q) ||
+      tags.some((t) => t.toLowerCase().includes(q))
+    ) {
+      hits.push({
+        kind: 'course',
+        id: c.id,
+        title: c.title,
+        subtitle: c.description || 'Course',
+        courseId: c.id,
+        courseTitle: c.title,
+        lessonId: null,
+        tags,
+        snippet: null,
+      });
+    }
+  }
+
+  for (const l of store.lessons) {
+    const c = store.courses.find((x) => x.id === l.courseId);
+    const t = store.topics.find((x) => x.id === l.topicId);
+    const tags = l.tags ?? [];
+    if (
+      !q ||
+      l.title.toLowerCase().includes(q) ||
+      l.description.toLowerCase().includes(q) ||
+      tags.some((tag) => tag.toLowerCase().includes(q))
+    ) {
+      hits.push({
+        kind: 'lesson',
+        id: l.id,
+        title: l.title,
+        subtitle: `${c?.title ?? 'Course'}${t ? ` / ${t.title}` : ''} · ${l.status}`,
+        courseId: l.courseId,
+        courseTitle: c?.title ?? 'Course',
+        lessonId: l.id,
+        tags,
+        snippet: l.description || null,
+      });
+    }
+  }
+
+  if (q) {
+    for (const k of store.concepts) {
+      const l = store.lessons.find((x) => x.id === k.lessonId);
+      const c = store.courses.find((x) => x.id === l?.courseId);
+      if (
+        k.title.toLowerCase().includes(q) ||
+        k.teachingGoal.toLowerCase().includes(q)
+      ) {
+        hits.push({
+          kind: 'concept',
+          id: k.id,
+          title: k.title,
+          subtitle: `${c?.title ?? 'Course'} · ${l?.title ?? 'Lesson'}`,
+          courseId: l?.courseId ?? '',
+          courseTitle: c?.title ?? 'Course',
+          lessonId: k.lessonId,
+          tags: [],
+          snippet: k.teachingGoal || null,
+        });
+      }
+    }
+
+    for (const a of store.assets) {
+      const c = store.courses.find((x) => x.id === a.courseId);
+      const pageHit = a.pages.find((p) => p.text.toLowerCase().includes(q));
+      if (a.originalFilename.toLowerCase().includes(q) || pageHit) {
+        hits.push({
+          kind: 'asset',
+          id: a.id,
+          title: a.originalFilename,
+          subtitle: `${c?.title ?? 'Course'} · Vault (${a.assetKind.replace('_', ' ')})`,
+          courseId: a.courseId,
+          courseTitle: c?.title ?? 'Course',
+          lessonId: a.lessonId,
+          tags: [],
+          snippet: pageHit ? `p.${pageHit.pageNumber}: ${pageHit.text.slice(0, 120)}` : null,
+        });
+      }
+    }
+  }
+
+  return hits.slice(0, limit);
+}
+
+export async function exportFullVaultBackupWithDialog(): Promise<VaultBackupResult | null> {
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  const defaultFile = `explainee-vault-backup-${dateStamp}.zip`;
+
+  if (isTauriRuntime()) {
+    const targetPath = await saveDialog({
+      title: 'Export Full Explainee Vault Backup',
+      defaultPath: defaultFile,
+      filters: [{ name: 'Explainee Vault Backup (.zip)', extensions: ['zip'] }],
+    });
+    if (!targetPath) return null;
+    return invoke<VaultBackupResult>('export_full_vault_backup', { targetPath });
+  }
+
+  // Browser preview fallback: download JSON backup snapshot
+  const store = readBrowserStore();
+  const payload = JSON.stringify(
+    {
+      backupKind: 'full_vault_browser_preview',
+      exportedAt: new Date().toISOString(),
+      store,
+    },
+    null,
+    2,
+  );
+  const blob = new Blob([payload], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `explainee-vault-preview-${dateStamp}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+  return {
+    exportedPath: a.download,
+    sizeBytes: blob.size,
+    coursesCount: store.courses.length,
+    lessonsCount: store.lessons.length,
+    conceptsCount: store.concepts.length,
+    assetsCount: store.assets.length,
+  };
+}
+
+export async function restoreFullVaultBackupWithDialog(): Promise<VaultRestoreResult | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await openDialog({
+    title: 'Restore Full Explainee Vault Backup',
+    multiple: false,
+    directory: false,
+    filters: [{ name: 'Explainee Vault Backup (.zip)', extensions: ['zip'] }],
+  });
+  if (typeof selected !== 'string' || !selected) return null;
+  return invoke<VaultRestoreResult>('restore_full_vault_backup_path', {
+    backupPath: selected,
+  });
+}
+
+export async function restoreFullVaultBackupFromFile(
+  file: File,
+): Promise<VaultRestoreResult> {
+  if (isTauriRuntime()) {
+    const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
+    return invoke<VaultRestoreResult>('restore_full_vault_backup_bytes', { bytes });
+  }
+  const text = await file.text();
+  const parsed = JSON.parse(text) as { store?: BrowserStore };
+  if (!parsed?.store) {
+    throw new Error('Invalid browser preview backup file.');
+  }
+  writeBrowserStore(parsed.store);
+  const bootstrap = await getBootstrapState();
+  return {
+    restoredCourses: parsed.store.courses.length,
+    restoredLessons: parsed.store.lessons.length,
+    restoredConcepts: parsed.store.concepts.length,
+    restoredAssets: parsed.store.assets.length,
+    bootstrap,
+  };
+}
+
+export async function getWeakSpotsReport(): Promise<WeakSpotsReport> {
+  if (isTauriRuntime()) {
+    return invoke<WeakSpotsReport>('get_weak_spots_report');
+  }
+  const store = readBrowserStore();
+  const items = store.concepts.slice(0, 2).map((k, idx) => {
+    const l = store.lessons.find((x) => x.id === k.lessonId);
+    const c = store.courses.find((x) => x.id === l?.courseId);
+    const t = store.topics.find((x) => x.id === l?.topicId);
+    let prompt = `Explain ${k.title} clearly from memory.`;
+    let criteria: string[] = [
+      'State the governing physical law or definition accurately',
+      'Explain the causal mechanism linking cause to outcome',
+    ];
+    try {
+      const qb = JSON.parse(k.questionBankJson) as QuestionBankItem[];
+      if (qb[0]?.prompt) prompt = qb[0].prompt;
+      if (qb[0]?.criteria?.length) criteria = qb[0].criteria;
+    } catch {
+      // use defaults
+    }
+    return {
+      conceptId: k.id,
+      conceptTitle: k.title,
+      lessonId: k.lessonId,
+      lessonTitle: l?.title ?? 'Lesson',
+      courseId: l?.courseId ?? '',
+      courseTitle: c?.title ?? 'Course',
+      topicTitle: t?.title ?? null,
+      latestRating: idx === 0 ? 'mistake' : 'inaccuracy',
+      worstRating: idx === 0 ? 'miss' : 'inaccuracy',
+      lastMarksAwarded: idx === 0 ? 1 : 2,
+      lastMarksTotal: Math.max(2, criteria.length),
+      lapses: idx === 0 ? 2 : 1,
+      difficulty: idx === 0 ? 7.4 : 6.2,
+      retrievabilityPct: idx === 0 ? 64 : 78,
+      lastReviewedAt: new Date(Date.now() - 86400_000 * (idx + 1)).toISOString(),
+      questionPrompt: prompt,
+      missedCriteria: criteria.slice(idx === 0 ? 0 : 1).map((text, ci) => ({
+        index: ci + (idx === 0 ? 0 : 1),
+        text,
+        clearedLater: false,
+      })),
+      weaknessScore: idx === 0 ? 84 : 48,
+    };
+  });
+
+  return {
+    totalWeakConcepts: items.length,
+    totalMissedCriteria: items.reduce((acc, i) => acc + i.missedCriteria.length, 0),
+    totalLapses: items.reduce((acc, i) => acc + i.lapses, 0),
+    items,
+  };
+}
+
+// ============================================================================
+// MILESTONE 9.1 (v0.9.1): PRACTICE MODE CLIENT + BROWSER PREVIEW FALLBACK
+// ============================================================================
+
+interface BrowserPracticePaperStored {
+  paperId: string;
+  title: string;
+  targetTotalSeconds: number;
+  questions: Array<{
+    index: number;
+    conceptId: string;
+    conceptTitle: string;
+    courseTitle: string;
+    topicTitle: string | null;
+    lessonTitle: string;
+    prompt: string;
+    marks: number;
+    sourceLabel: string;
+    criteria: string[];
+    estimatedSeconds: number;
+  }>;
+  review?: PracticePaperReviewView;
+  createdAt: string;
+}
+
+const BROWSER_PRACTICE_KEY = 'explainee_browser_practice_papers_v1';
+
+function readBrowserPracticePapers(): BrowserPracticePaperStored[] {
+  try {
+    const raw = window.localStorage.getItem(BROWSER_PRACTICE_KEY);
+    return raw ? (JSON.parse(raw) as BrowserPracticePaperStored[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeBrowserPracticePapers(list: BrowserPracticePaperStored[]) {
+  try {
+    window.localStorage.setItem(BROWSER_PRACTICE_KEY, JSON.stringify(list));
+  } catch {
+    // ignore quota
+  }
+}
+
+function scoreBrowserBlindAnswer(
+  answerText: string,
+  hasBoard: boolean,
+  marks: number,
+  criteria: string[],
+  isCutoff: boolean,
+) {
+  const trimmed = answerText.trim();
+  if (!trimmed && !hasBoard) {
+    return {
+      marksAwarded: 0,
+      marksTotal: marks,
+      chessRating: 'blunder',
+      clearedIndices: [] as number[],
+      rationale: isCutoff
+        ? 'Not yet started when the target timer reached 0:00.'
+        : 'No answer submitted for this question.',
+    };
+  }
+  const lower = trimmed.toLowerCase();
+  const cleared: number[] = [];
+  criteria.forEach((crit, idx) => {
+    const words = crit
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 4);
+    const hits = words.filter((w) => lower.includes(w)).length;
+    if (hits >= Math.max(1, Math.min(2, Math.ceil(words.length * 0.25)))) {
+      cleared.push(idx);
+    }
+  });
+  if (cleared.length === 0 && (trimmed.length >= 25 || hasBoard)) {
+    cleared.push(0);
+  }
+  if (hasBoard && cleared.length < criteria.length && trimmed.length >= 10) {
+    for (let i = 0; i < criteria.length; i++) {
+      if (!cleared.includes(i)) {
+        cleared.push(i);
+        break;
+      }
+    }
+  }
+  const awarded = Math.min(
+    marks,
+    Math.round((cleared.length / Math.max(1, criteria.length)) * marks),
+  );
+  const ratio = awarded / Math.max(1, marks);
+  const chessRating =
+    ratio >= 1
+      ? 'best'
+      : ratio >= 0.75
+        ? 'good'
+        : ratio >= 0.5
+          ? 'inaccuracy'
+          : ratio > 0
+            ? 'mistake'
+            : 'blunder';
+  return {
+    marksAwarded: awarded,
+    marksTotal: marks,
+    chessRating,
+    clearedIndices: cleared,
+    rationale:
+      awarded >= marks
+        ? 'All mark-scheme criteria clearly demonstrated.'
+        : isCutoff
+          ? `Awarded ${awarded}/${marks} partial marks from work completed by 0:00.`
+          : `Awarded ${awarded}/${marks} marks; ${criteria.length - cleared.length} criterion(s) still missing.`,
+  };
+}
+
+export async function getPracticePoolSummary(
+  filter?: PracticePoolFilter,
+): Promise<PracticePoolSummary> {
+  if (isTauriRuntime()) {
+    return invoke<PracticePoolSummary>('get_practice_pool_summary', {
+      filter: filter ?? null,
+    });
+  }
+  const store = readBrowserStore();
+  const availableTagsSet = new Set<string>();
+  const courses = store.courses.map((c) => {
+    (c.tags ?? []).forEach((t) => availableTagsSet.add(t));
+    const cLessons = store.lessons.filter((l) => l.courseId === c.id);
+    cLessons.forEach((l) => (l.tags ?? []).forEach((t) => availableTagsSet.add(t)));
+    const cLessonIds = new Set(cLessons.map((l) => l.id));
+    const eligibleCount = store.concepts.filter((k) => cLessonIds.has(k.lessonId)).length;
+    const topics = store.topics
+      .filter((t) => t.courseId === c.id)
+      .map((t) => {
+        const tLessonIds = new Set(
+          cLessons.filter((l) => l.topicId === t.id).map((l) => l.id),
+        );
+        return {
+          id: t.id,
+          title: t.title,
+          eligibleCount: store.concepts.filter((k) => tLessonIds.has(k.lessonId)).length,
+        };
+      });
+    return {
+      id: c.id,
+      title: c.title,
+      tags: c.tags ?? [],
+      eligibleCount,
+      topics,
+    };
+  });
+
+  const matchingConcepts = store.concepts.filter((k) => {
+    const l = store.lessons.find((x) => x.id === k.lessonId);
+    const c = store.courses.find((x) => x.id === l?.courseId);
+    if (!l || !c) return false;
+    if (filter?.courseId && c.id !== filter.courseId) return false;
+    if (filter?.topicId && l.topicId !== filter.topicId) return false;
+    if (filter?.tag) {
+      const tq = filter.tag.toLowerCase();
+      const ok =
+        (c.tags ?? []).some((t) => t.toLowerCase() === tq) ||
+        (l.tags ?? []).some((t) => t.toLowerCase() === tq);
+      if (!ok) return false;
+    }
+    return true;
+  });
+
+  const recentPapers = readBrowserPracticePapers()
+    .filter((p) => Boolean(p.review))
+    .map((p) => ({
+      paperId: p.paperId,
+      title: p.title,
+      status: 'completed',
+      questionCount: p.questions.length,
+      targetTotalSeconds: p.targetTotalSeconds,
+      totalElapsedSeconds: p.review!.totalElapsedSeconds,
+      reachedOvertime: p.review!.reachedOvertime,
+      inTimeMarks: p.review!.inTimeMarks,
+      finalMarks: p.review!.finalMarks,
+      totalMarks: p.review!.totalMarks,
+      createdAt: p.createdAt,
+      completedAt: p.review!.completedAt,
+    }));
+
+  return {
+    totalEligible: matchingConcepts.length,
+    courses,
+    availableTags: Array.from(availableTagsSet).sort((a, b) => a.localeCompare(b)),
+    recentPapers,
+  };
+}
+
+export async function startPracticePaper(
+  input: StartPracticePaperInput,
+): Promise<PracticePaperSessionView> {
+  if (isTauriRuntime()) {
+    return invoke<PracticePaperSessionView>('start_practice_paper', { input });
+  }
+  const store = readBrowserStore();
+  const matching = store.concepts.filter((k) => {
+    const l = store.lessons.find((x) => x.id === k.lessonId);
+    const c = store.courses.find((x) => x.id === l?.courseId);
+    if (!l || !c) return false;
+    if (input.courseId && c.id !== input.courseId) return false;
+    if (input.topicId && l.topicId !== input.topicId) return false;
+    if (input.tag) {
+      const tq = input.tag.toLowerCase();
+      const ok =
+        (c.tags ?? []).some((t) => t.toLowerCase() === tq) ||
+        (l.tags ?? []).some((t) => t.toLowerCase() === tq);
+      if (!ok) return false;
+    }
+    return true;
+  });
+
+  if (matching.length === 0) {
+    throw new Error('No concepts match the selected filter.');
+  }
+
+  const chosen = matching.slice(0, Math.min(input.questionCount, matching.length));
+  const questions = chosen.map((k, idx) => {
+    const l = store.lessons.find((x) => x.id === k.lessonId)!;
+    const c = store.courses.find((x) => x.id === l.courseId)!;
+    const t = store.topics.find((x) => x.id === l.topicId);
+    let prompt = `Explain ${k.title} clearly, stating the core mechanism and governing condition.`;
+    let marks = 3;
+    let sourceLabel = `${l.title} · 3 marks`;
+    let criteria = [
+      `Accurately defines ${k.title}`,
+      'Explains the underlying causal mechanism',
+      'States the key condition or mathematical relationship',
+    ];
+    try {
+      const qb = JSON.parse(k.questionBankJson) as QuestionBankItem[];
+      if (qb[0]?.prompt) {
+        prompt = qb[0].prompt;
+        marks = qb[0].marks || qb[0].criteria?.length || 3;
+        sourceLabel = qb[0].sourceLabel ?? `${l.title} · ${marks} marks`;
+        if (qb[0].criteria?.length) criteria = qb[0].criteria;
+      }
+    } catch {
+      // keep defaults
+    }
+    return {
+      index: idx,
+      conceptId: k.id,
+      conceptTitle: k.title,
+      courseTitle: c.title,
+      topicTitle: t?.title ?? null,
+      lessonTitle: l.title,
+      prompt,
+      marks,
+      sourceLabel,
+      criteria,
+      estimatedSeconds: Math.min(600, Math.max(45, marks * 65)),
+    };
+  });
+
+  const paperId = makeUuid();
+  const title = `Practice Paper (${questions.length} Q)`;
+  const targetTotalSeconds = questions.reduce((acc, q) => acc + q.estimatedSeconds, 0);
+  const stored: BrowserPracticePaperStored = {
+    paperId,
+    title,
+    targetTotalSeconds,
+    questions,
+    createdAt: new Date().toISOString(),
+  };
+  writeBrowserPracticePapers([stored, ...readBrowserPracticePapers()].slice(0, 15));
+
+  return {
+    paperId,
+    title,
+    status: 'in_progress',
+    targetTotalSeconds,
+    totalMarks: questions.reduce((acc, q) => acc + q.marks, 0),
+    questions: questions.map(({ criteria: _hidden, ...pub }) => pub),
+  };
+}
+
+export async function submitPracticePaper(
+  input: SubmitPracticePaperInput,
+): Promise<PracticePaperReviewView> {
+  if (isTauriRuntime()) {
+    return invoke<PracticePaperReviewView>('submit_practice_paper', { input });
+  }
+  const papers = readBrowserPracticePapers();
+  const paper = papers.find((p) => p.paperId === input.paperId);
+  if (!paper) throw new Error('Practice paper not found');
+
+  const reviewed = paper.questions.map((q) => {
+    const sub = input.answers.find((a) => a.questionIndex === q.index);
+    const snapText = sub?.snapshotText ?? '';
+    const finalText = sub?.finalText ?? '';
+    const snapBoard = sub?.snapshotWhiteboardPngBase64
+      ? `data:image/png;base64,${sub.snapshotWhiteboardPngBase64}`
+      : null;
+    const finalBoard = sub?.finalWhiteboardPngBase64
+      ? `data:image/png;base64,${sub.finalWhiteboardPngBase64}`
+      : null;
+    const edited =
+      input.reachedOvertime &&
+      (snapText.trim() !== finalText.trim() ||
+        (sub?.snapshotWhiteboardStrokesJson ?? '') !==
+          (sub?.finalWhiteboardStrokesJson ?? ''));
+    const snapBlank = !snapText.trim() && !snapBoard;
+    const finalGrade = scoreBrowserBlindAnswer(
+      finalText,
+      Boolean(finalBoard),
+      q.marks,
+      q.criteria,
+      false,
+    );
+    const inTimeGrade = !input.reachedOvertime || !edited
+      ? finalGrade
+      : scoreBrowserBlindAnswer(snapText, Boolean(snapBoard), q.marks, q.criteria, true);
+
+    return {
+      index: q.index,
+      conceptId: q.conceptId,
+      conceptTitle: q.conceptTitle,
+      courseTitle: q.courseTitle,
+      topicTitle: q.topicTitle,
+      lessonTitle: q.lessonTitle,
+      prompt: q.prompt,
+      marks: q.marks,
+      sourceLabel: q.sourceLabel,
+      criteria: q.criteria,
+      estimatedSeconds: q.estimatedSeconds,
+      actualSeconds: sub?.elapsedSeconds ?? 0,
+      snapshotText: input.reachedOvertime ? snapText : finalText,
+      snapshotWhiteboardDataUrl: input.reachedOvertime && edited ? snapBoard : finalBoard,
+      finalText,
+      finalWhiteboardDataUrl: finalBoard,
+      editedInOvertime: edited,
+      gradedBlindTwice: Boolean(input.reachedOvertime && edited && !snapBlank),
+      inTimeGrade,
+      finalGrade,
+    };
+  });
+
+  const inTimeMarks = reviewed.reduce((acc, r) => acc + r.inTimeGrade.marksAwarded, 0);
+  const finalMarks = reviewed.reduce((acc, r) => acc + r.finalGrade.marksAwarded, 0);
+  const totalMarks = reviewed.reduce((acc, r) => acc + r.marks, 0);
+  const gain = Math.max(0, finalMarks - inTimeMarks);
+
+  const review: PracticePaperReviewView = {
+    paperId: paper.paperId,
+    title: paper.title,
+    completedAt: new Date().toISOString(),
+    targetTotalSeconds: paper.targetTotalSeconds,
+    totalElapsedSeconds: input.totalElapsedSeconds,
+    reachedOvertime: input.reachedOvertime,
+    inTimeMarks,
+    finalMarks,
+    totalMarks,
+    questions: reviewed,
+    synthesis: {
+      headline:
+        input.reachedOvertime && gain > 0
+          ? `In-time score ${inTimeMarks}/${totalMarks} -> Final score ${finalMarks}/${totalMarks} (+${gain} marks earned in overtime).`
+          : `Completed paper: ${finalMarks}/${totalMarks} marks (${Math.round((finalMarks / Math.max(1, totalMarks)) * 100)}%).`,
+      pacingDiagnosis:
+        'Check per-question elapsed time below to pinpoint where your time budget went.',
+      knowledgeGaps: reviewed
+        .filter((r) => r.finalGrade.marksAwarded < r.marks)
+        .map(
+          (r) =>
+            `Q${r.index + 1} ${r.conceptTitle} (${r.finalGrade.marksAwarded}/${r.marks} final)`,
+        ),
+      strengths: reviewed
+        .filter((r) => r.inTimeGrade.marksAwarded >= r.marks)
+        .map((r) => `Q${r.index + 1} ${r.conceptTitle} — full marks within target time.`),
+      nextSteps:
+        'Review any missed mark-scheme criteria below and drill weak concepts in Consolidation.',
+    },
+  };
+
+  paper.review = review;
+  writeBrowserPracticePapers(papers);
+  return review;
+}
+
+export async function getPracticePaperReview(
+  paperId: string,
+): Promise<PracticePaperReviewView> {
+  if (isTauriRuntime()) {
+    return invoke<PracticePaperReviewView>('get_practice_paper_review', { paperId });
+  }
+  const found = readBrowserPracticePapers().find((p) => p.paperId === paperId)?.review;
+  if (!found) throw new Error('Practice review not found');
+  return found;
+}
+
+export async function cancelPracticePaper(paperId: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>('cancel_practice_paper', { paperId });
+    return;
+  }
+  writeBrowserPracticePapers(
+    readBrowserPracticePapers().filter((p) => p.paperId !== paperId),
+  );
 }
 

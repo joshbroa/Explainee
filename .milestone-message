@@ -1,1 +1,9 @@
-Milestone 8 (v0.8.2): Consolidate External Authoring MCP into Single Unified `explainee` Tool with Multi-Step Batching & `$ref` Chaining (Eliminates Per-Tool Approval Spam in Claude Desktop)
+Milestone 9.1 (v0.9.1) — Filtered Practice Mode with Target Countdown, Silent 0:00 Snapshot & Blind Dual-Grading
+
+- Added Filtered Practice Mode (`PracticeView.tsx` + `src-tauri/src/practice.rs` + Migration `007_practice_papers.sql`):
+  - Filter by Course, Topic, and Tag + choose number of questions `N` while keeping prompts hidden until start.
+  - AI Time-Estimator Agent computes realistic per-question target seconds (clamped 45s–600s) for a paper-wide exam countdown clock (amber/red urgency near 0:00).
+  - Exam paper layout with swappable 60%/40% Answer Sheet & Whiteboard (`Expand Board` <-> `Expand Answer`, `Alt+W`), zero chat, zero per-question submit buttons, and a dedicated final `Review & Submit` tab after Q1..QN checking answered/unanswered/flagged status with the sole `Submit Whole Paper` button.
+  - Silent `0:00` snapshot freezes all textboxes and whiteboard strokes in memory with zero UI interruption and switches the clock cleanly to overtime (`+MM:SS OT`).
+  - Blind Dual-Grading with smart deduplication: blank at 0:00 -> 0 marks; untouched after 0:00 -> graded once; edited in overtime -> two completely blind markers (Grader A sees only 0:00 snapshot with "pens down" partial-credit context; Grader B sees only final answer) + Final Review Coach synthesizing pacing vs. knowledge gaps.
+  - Persists completed practice reviews in SQLite (`practice_papers`) so past reviews can be reopened anytime.

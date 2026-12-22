@@ -1,14 +1,17 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  Eye,
+  EyeOff,
   FileText,
   Plus,
   RefreshCw,
   Save,
   SlidersHorizontal,
   Square,
+  Tag,
   Trash2,
   Volume2,
   Wand2,
@@ -16,6 +19,8 @@ import {
 } from 'lucide-react';
 import { sfx } from '../audio/sfx';
 import { speakNarration, stopSpeaking } from '../audio/voice';
+import { SceneVisualStage } from '../components/learning/SceneVisualStage';
+import { getInitialParamValues, normalizeSlideDeck } from '../lib/slideDeck';
 import {
   createConcept,
   createLesson,
@@ -23,6 +28,7 @@ import {
   generateLessonAutonomously,
   getCourseDetail,
   listConcepts,
+  setLessonTags,
   updateConcept,
   updateLesson,
 } from '../lib/tauri';
@@ -102,6 +108,11 @@ export function LessonStudioView({
   // AI Builder form state
   const [lessonTitleDraft, setLessonTitleDraft] = useState('');
   const [topicIdDraft, setTopicIdDraft] = useState<string>('');
+  const [lessonTagsDraft, setLessonTagsDraft] = useState<string[]>([]);
+  const [newLessonTagInput, setNewLessonTagInput] = useState('');
+  const [previewSceneIdx, setPreviewSceneIdx] = useState<number | null>(null);
+  const [previewBeatIdx, setPreviewBeatIdx] = useState(0);
+  const [previewParams, setPreviewParams] = useState<Record<string, number>>({});
   const [promptText, setPromptText] = useState(
     'Build a clear, exam-calibrated lesson emphasizing physical intuition first, step-by-step diagrams, and strict mark-scheme questions with spoiler-free mentor goals.',
   );
@@ -143,6 +154,7 @@ export function LessonStudioView({
         if (foundLesson) {
           setLessonTitleDraft(foundLesson.title);
           setTopicIdDraft(foundLesson.topicId ?? '');
+          setLessonTagsDraft(foundLesson.tags ?? []);
         }
         const list = await listConcepts(lid);
         setConcepts(list);
@@ -165,6 +177,33 @@ export function LessonStudioView({
 
   // Sync manual editor drafts when selected concept changes
   const activeConcept = concepts.find((c) => c.id === selectedConceptId) ?? null;
+
+  const normalizedPreviewScenes = useMemo(() => {
+    if (!activeConcept || slides.length === 0) return [];
+    return normalizeSlideDeck({
+      ...activeConcept,
+      title: conceptTitle || activeConcept.title,
+      slideDeckJson: JSON.stringify(slides),
+    });
+  }, [activeConcept, conceptTitle, slides]);
+
+  useEffect(() => {
+    setPreviewSceneIdx(null);
+    setPreviewBeatIdx(0);
+    setPreviewParams({});
+  }, [selectedConceptId]);
+
+  const handleSaveLessonTags = async (nextTags: string[]) => {
+    if (!activeLessonId) return;
+    try {
+      const updated = await setLessonTags(activeLessonId, nextTags);
+      setLessonTagsDraft(updated.tags ?? []);
+      onDataMutated();
+      sfx.play('ui_click');
+    } catch (err) {
+      flashNotice('err', err instanceof Error ? err.message : String(err));
+    }
+  };
 
   useEffect(() => {
     stopSpeaking();
@@ -697,6 +736,65 @@ export function LessonStudioView({
                   </option>
                 ))}
               </select>
+
+              {/* Lesson Tags Editor */}
+              {activeLessonId && (
+                <div className="space-y-1.5 pt-0.5">
+                  <div className="flex flex-wrap items-center gap-1">
+                    {lessonTagsDraft.map((tag) => (
+                      <span
+                        key={tag}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-[#CBD5E1] text-[10.5px] font-medium text-[#334155]"
+                      >
+                        <Tag className="w-2.5 h-2.5 text-[#64748B]" />
+                        <span>{tag}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleSaveLessonTags(
+                              lessonTagsDraft.filter((t) => t !== tag),
+                            )
+                          }
+                          className="text-[#94A3B8] hover:text-[#CA3431] cursor-pointer"
+                          aria-label={`Remove tag ${tag}`}
+                        >
+                          <X className="w-2.5 h-2.5" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="text"
+                      value={newLessonTagInput}
+                      onChange={(e) => setNewLessonTagInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && newLessonTagInput.trim()) {
+                          e.preventDefault();
+                          const next = [...lessonTagsDraft, newLessonTagInput.trim()];
+                          setNewLessonTagInput('');
+                          void handleSaveLessonTags(next);
+                        }
+                      }}
+                      placeholder="Add lesson tag + Enter..."
+                      className="flex-1 min-w-0 h-6 px-2 bg-white border border-[#CBD5E1] rounded text-[11px] text-[#334155] focus:outline-none focus:border-[#2563EB]"
+                    />
+                    <button
+                      type="button"
+                      disabled={!newLessonTagInput.trim()}
+                      onClick={() => {
+                        if (!newLessonTagInput.trim()) return;
+                        const next = [...lessonTagsDraft, newLessonTagInput.trim()];
+                        setNewLessonTagInput('');
+                        void handleSaveLessonTags(next);
+                      }}
+                      className={`h-6 px-2 text-[10.5px] font-medium cursor-pointer disabled:opacity-40 ${NORDIC.secondaryBtn}`}
+                    >
+                      Add
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             <header className="h-10 px-4 border-b border-[#E2E8F0] flex items-center justify-between shrink-0">
@@ -896,19 +994,121 @@ export function LessonStudioView({
                                   </span>
                                 )}
                               </div>
-                              {slides.length > 1 && (
+                              <div className="flex items-center gap-1.5">
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    setSlides((prev) => prev.filter((_, i) => i !== sIdx))
-                                  }
-                                  className="text-[#64748B] hover:text-[#CA3431] cursor-pointer"
-                                  title="Delete scene"
+                                  onClick={() => {
+                                    sfx.play('ui_click');
+                                    if (previewSceneIdx === sIdx) {
+                                      setPreviewSceneIdx(null);
+                                    } else {
+                                      const scene = normalizedPreviewScenes[sIdx];
+                                      setPreviewSceneIdx(sIdx);
+                                      setPreviewBeatIdx(0);
+                                      setPreviewParams(
+                                        scene ? getInitialParamValues(scene.visual) : {},
+                                      );
+                                    }
+                                  }}
+                                  className={`h-6 px-2 inline-flex items-center gap-1 text-[11px] font-medium rounded border cursor-pointer transition-colors ${
+                                    previewSceneIdx === sIdx
+                                      ? 'bg-[#EFF6FF] border-[#2563EB] text-[#1D4ED8]'
+                                      : 'bg-white border-[#CBD5E1] text-[#334155] hover:bg-[#F1F5F9]'
+                                  }`}
+                                  title="Toggle live interactive stage preview"
                                 >
-                                  <Trash2 className="w-3.5 h-3.5" />
+                                  {previewSceneIdx === sIdx ? (
+                                    <>
+                                      <EyeOff className="w-3 h-3" />
+                                      <span>Hide Preview</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Eye className="w-3 h-3" />
+                                      <span>Live Preview</span>
+                                    </>
+                                  )}
                                 </button>
-                              )}
+                                {slides.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (previewSceneIdx === sIdx) setPreviewSceneIdx(null);
+                                      setSlides((prev) => prev.filter((_, i) => i !== sIdx));
+                                    }}
+                                    className="text-[#64748B] hover:text-[#CA3431] cursor-pointer"
+                                    title="Delete scene"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
                             </div>
+
+                            {/* Live Interactive Scene Preview (renders exact SceneVisualStage engine) */}
+                            {previewSceneIdx === sIdx &&
+                              normalizedPreviewScenes[sIdx] && (() => {
+                                const scene = normalizedPreviewScenes[sIdx];
+                                const clampedBeatIdx = Math.min(
+                                  previewBeatIdx,
+                                  Math.max(0, scene.beats.length - 1),
+                                );
+                                const activeBeat = scene.beats[clampedBeatIdx] ?? scene.beats[0];
+                                return (
+                                  <div className="rounded-lg border border-[#CBD5E1] bg-white overflow-hidden space-y-0">
+                                    <div className="px-3 py-1.5 bg-[#F8FAFC] border-b border-[#E2E8F0] flex items-center justify-between gap-2 flex-wrap">
+                                      <span className="text-[11px] font-semibold text-[#0F172A]">
+                                        Live Stage Preview
+                                      </span>
+                                      <div className="flex items-center gap-1 flex-wrap">
+                                        {scene.beats.map((b, bi) => (
+                                          <button
+                                            key={b.id || bi}
+                                            type="button"
+                                            onClick={() => {
+                                              sfx.play('ui_click');
+                                              setPreviewBeatIdx(bi);
+                                              if (b.paramPreset) {
+                                                setPreviewParams((prev) => ({
+                                                  ...prev,
+                                                  ...b.paramPreset,
+                                                }));
+                                              }
+                                            }}
+                                            className={`h-6 px-2 rounded text-[10.5px] font-medium cursor-pointer transition-colors ${
+                                              bi === clampedBeatIdx
+                                                ? 'bg-[#2563EB] text-white'
+                                                : 'bg-white border border-[#CBD5E1] text-[#475569] hover:text-[#0F172A]'
+                                            }`}
+                                          >
+                                            Beat {bi + 1}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    </div>
+                                    <div className="h-[360px] w-full flex flex-col overflow-hidden">
+                                      <SceneVisualStage
+                                        sceneTitle={scene.title}
+                                        sceneNumber={sIdx + 1}
+                                        visual={scene.visual}
+                                        beats={scene.beats}
+                                        activeBeat={activeBeat}
+                                        beatIndex={clampedBeatIdx}
+                                        beatProgress={1}
+                                        params={previewParams}
+                                        onParamChange={(k, v) =>
+                                          setPreviewParams((prev) => ({ ...prev, [k]: v }))
+                                        }
+                                        onResetParams={() =>
+                                          setPreviewParams(getInitialParamValues(scene.visual))
+                                        }
+                                        isMinimalMotion={settings.animationIntensity === 'minimal'}
+                                        isPlaying={false}
+                                      />
+                                    </div>
+                                  </div>
+                                );
+                              })()}
 
                             <input
                               type="text"

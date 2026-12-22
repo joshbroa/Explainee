@@ -16,6 +16,8 @@ import {
   Layers,
   Pencil,
   Plus,
+  Search,
+  Tag,
   Trash2,
   Upload,
   Wand2,
@@ -44,6 +46,7 @@ import {
   listConcepts,
   listCourses,
   pickAndAddContextAssetsNative,
+  setCourseTags,
   updateConcept,
   updateContextAssetKind,
   updateCourse,
@@ -100,6 +103,11 @@ export function CoursesView({
   const [openTopics, setOpenTopics] = useState<Record<string, boolean>>({});
   const [vaultFilter, setVaultFilter] = useState<'all' | AssetKind>('all');
   const [isDraggingVault, setIsDraggingVault] = useState(false);
+  const [courseSearch, setCourseSearch] = useState('');
+  const [activeCourseTagFilter, setActiveCourseTagFilter] = useState<string | null>(null);
+  const [activeLessonTagFilter, setActiveLessonTagFilter] = useState<string | null>(null);
+  const [addingCourseTag, setAddingCourseTag] = useState(false);
+  const [newCourseTagDraft, setNewCourseTagDraft] = useState('');
 
   // Creation / inline editing states
   const [creatingCourse, setCreatingCourse] = useState(false);
@@ -573,7 +581,49 @@ export function CoursesView({
     }
   };
 
+  const handleSaveCourseTags = async (nextTags: string[]) => {
+    if (!detail) return;
+    try {
+      await setCourseTags(detail.course.id, nextTags);
+      sfx.play('ui_click');
+      await refreshAll(detail.course.id);
+    } catch (err) {
+      flashNotice('err', err instanceof Error ? err.message : String(err));
+    }
+  };
+
   // Derived data
+  const allCourseTags = Array.from(
+    new Set(courses.flatMap((c) => c.tags ?? [])),
+  ).sort((a, b) => a.localeCompare(b));
+
+  const filteredCourses = courses.filter((c) => {
+    if (
+      activeCourseTagFilter &&
+      !(c.tags ?? []).some((t) => t.toLowerCase() === activeCourseTagFilter.toLowerCase())
+    ) {
+      return false;
+    }
+    const q = courseSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      c.title.toLowerCase().includes(q) ||
+      c.description.toLowerCase().includes(q) ||
+      (c.tags ?? []).some((t) => t.toLowerCase().includes(q))
+    );
+  });
+
+  const allLessonTagsInCourse = Array.from(
+    new Set((detail?.lessons ?? []).flatMap((l) => l.tags ?? [])),
+  ).sort((a, b) => a.localeCompare(b));
+
+  const matchesLessonTag = (lesson: LessonRecord) => {
+    if (!activeLessonTagFilter) return true;
+    return (lesson.tags ?? []).some(
+      (t) => t.toLowerCase() === activeLessonTagFilter.toLowerCase(),
+    );
+  };
+
   const selectedLesson =
     detail?.lessons.find((l) => l.id === selectedLessonId) ?? null;
 
@@ -590,7 +640,7 @@ export function CoursesView({
   );
 
   const ungroupedLessons =
-    detail?.lessons.filter((l) => !l.topicId) ?? [];
+    detail?.lessons.filter((l) => !l.topicId && matchesLessonTag(l)) ?? [];
 
   const renderLessonRow = (lesson: LessonRecord) => {
     const isSelected = selectedLessonId === lesson.id;
@@ -642,7 +692,7 @@ export function CoursesView({
             >
               {lesson.title}
             </div>
-            <div className="text-[11px] text-[#64748B] flex items-center gap-2 font-mono-tabular">
+            <div className="text-[11px] text-[#64748B] flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono-tabular">
               <span>
                 {lesson.conceptCount} {lesson.conceptCount === 1 ? 'concept' : 'concepts'}
               </span>
@@ -652,6 +702,14 @@ export function CoursesView({
               {lesson.status === 'in_progress' && (
                 <span className="text-[#2563EB]">· In progress</span>
               )}
+              {(lesson.tags ?? []).slice(0, 3).map((tag) => (
+                <span
+                  key={tag}
+                  className="inline-flex items-center gap-0.5 px-1.5 py-0 rounded bg-[#F1F5F9] text-[10px] font-sans font-medium text-[#475569]"
+                >
+                  #{tag}
+                </span>
+              ))}
             </div>
           </button>
         </div>
@@ -832,6 +890,56 @@ export function CoursesView({
           </div>
         )}
 
+        {/* Quick Course Search & Tag Filter */}
+        {courses.length > 0 && (
+          <div className="px-2.5 py-2 border-b border-[#E2E8F0] bg-[#F8FAFC]/70 space-y-1.5 shrink-0">
+            <div className="relative">
+              <Search className="w-3 h-3 text-[#94A3B8] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={courseSearch}
+                onChange={(e) => setCourseSearch(e.target.value)}
+                placeholder="Filter courses..."
+                className="w-full h-7 pl-6.5 pr-6 text-[11.5px] bg-white border border-[#CBD5E1] rounded focus:outline-none focus:border-[#2563EB]"
+              />
+              {courseSearch && (
+                <button
+                  type="button"
+                  onClick={() => setCourseSearch('')}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[#94A3B8] hover:text-[#475569] cursor-pointer"
+                  aria-label="Clear course filter"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+            {allCourseTags.length > 0 && (
+              <div className="flex flex-wrap gap-1">
+                {allCourseTags.map((tag) => {
+                  const selected = activeCourseTagFilter === tag;
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => {
+                        sfx.play('ui_click');
+                        setActiveCourseTagFilter(selected ? null : tag);
+                      }}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-medium border transition-colors cursor-pointer ${
+                        selected
+                          ? 'bg-[#2563EB] border-[#2563EB] text-white'
+                          : 'bg-white border-[#CBD5E1] text-[#475569] hover:border-[#94A3B8]'
+                      }`}
+                    >
+                      {tag}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1">
           {!loading && courses.length === 0 && (
             <div className="px-2.5 py-6 text-center space-y-2">
@@ -840,7 +948,23 @@ export function CoursesView({
             </div>
           )}
 
-          {courses.map((course) => {
+          {!loading && courses.length > 0 && filteredCourses.length === 0 && (
+            <div className="px-2.5 py-5 text-center space-y-1.5">
+              <p className="text-[11.5px] text-[#64748B]">No courses match filter.</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setCourseSearch('');
+                  setActiveCourseTagFilter(null);
+                }}
+                className="text-[11px] font-medium text-[#2563EB] hover:underline cursor-pointer"
+              >
+                Reset filters
+              </button>
+            </div>
+          )}
+
+          {filteredCourses.map((course) => {
             const active = course.id === selectedCourseId;
             return (
               <div
@@ -855,6 +979,7 @@ export function CoursesView({
                     sfx.play('nav_switch');
                     setSelectedLessonId(null);
                     setEditingCourseTitle(false);
+                    setActiveLessonTagFilter(null);
                     void loadCoursesAndDetail(course.id);
                   }}
                   className="min-w-0 flex-1 text-left cursor-pointer"
@@ -1024,6 +1149,120 @@ export function CoursesView({
               </div>
             </header>
 
+            {/* Course Tags Bar + Lesson Tag Filter Strip */}
+            <div className="px-4 py-1.5 bg-[#F8FAFC] border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Tag className="w-3 h-3 text-[#64748B] shrink-0" />
+                {(detail.course.tags ?? []).map((tag) => (
+                  <span
+                    key={tag}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-[#CBD5E1] text-[10.5px] font-medium text-[#334155]"
+                  >
+                    <span>{tag}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleSaveCourseTags(
+                          (detail.course.tags ?? []).filter((t) => t !== tag),
+                        )
+                      }
+                      className="text-[#94A3B8] hover:text-[#CA3431] cursor-pointer"
+                      aria-label={`Remove course tag ${tag}`}
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  </span>
+                ))}
+                {addingCourseTag ? (
+                  <div className="inline-flex items-center gap-1">
+                    <input
+                      type="text"
+                      value={newCourseTagDraft}
+                      onChange={(e) => setNewCourseTagDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && newCourseTagDraft.trim()) {
+                          e.preventDefault();
+                          const next = [...(detail.course.tags ?? []), newCourseTagDraft.trim()];
+                          setNewCourseTagDraft('');
+                          setAddingCourseTag(false);
+                          void handleSaveCourseTags(next);
+                        } else if (e.key === 'Escape') {
+                          setAddingCourseTag(false);
+                          setNewCourseTagDraft('');
+                        }
+                      }}
+                      autoFocus
+                      placeholder="Tag name..."
+                      className="h-6 w-28 px-2 bg-white border border-[#2563EB] rounded text-[11px] text-[#0F172A] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (newCourseTagDraft.trim()) {
+                          const next = [...(detail.course.tags ?? []), newCourseTagDraft.trim()];
+                          setNewCourseTagDraft('');
+                          setAddingCourseTag(false);
+                          void handleSaveCourseTags(next);
+                        } else {
+                          setAddingCourseTag(false);
+                        }
+                      }}
+                      className="text-[11px] font-semibold text-[#2563EB] hover:underline cursor-pointer"
+                    >
+                      Add
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sfx.play('ui_click');
+                      setAddingCourseTag(true);
+                    }}
+                    className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#64748B] hover:text-[#2563EB] cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Tag</span>
+                  </button>
+                )}
+              </div>
+
+              {allLessonTagsInCourse.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="text-[10.5px] text-[#64748B] mr-0.5">Filter lessons:</span>
+                  {activeLessonTagFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveLessonTagFilter(null)}
+                      className="px-1.5 py-0.5 rounded text-[10px] font-medium text-[#64748B] hover:text-[#0F172A] cursor-pointer"
+                    >
+                      All
+                    </button>
+                  )}
+                  {allLessonTagsInCourse.map((tag) => {
+                    const active = activeLessonTagFilter === tag;
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => {
+                          sfx.play('ui_click');
+                          setActiveLessonTagFilter(active ? null : tag);
+                        }}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-medium border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#2563EB] border-[#2563EB] text-white'
+                            : 'bg-white border-[#CBD5E1] text-[#475569] hover:border-[#94A3B8]'
+                        }`}
+                      >
+                        #{tag}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
             {notice && (
               <div
                 className={`px-4 py-1.5 text-[11px] font-medium border-b flex items-center justify-between shrink-0 ${
@@ -1143,7 +1382,12 @@ export function CoursesView({
               {/* Topic Accordions */}
               {detail.topics.map((topic) => {
                 const expanded = openTopics[topic.id] !== false;
-                const topicLessons = detail.lessons.filter((l) => l.topicId === topic.id);
+                const topicLessons = detail.lessons.filter(
+                  (l) => l.topicId === topic.id && matchesLessonTag(l),
+                );
+                if (activeLessonTagFilter && topicLessons.length === 0) {
+                  return null;
+                }
                 return (
                   <div key={topic.id}>
                     <div className="px-4 py-2 bg-[#F8FAFC] hover:bg-[#F1F5F9] flex items-center justify-between gap-2 transition-colors">
